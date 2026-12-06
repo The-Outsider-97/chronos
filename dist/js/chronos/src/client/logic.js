@@ -1,0 +1,137 @@
+export const SLOTS = 5;
+export const KIND_LABEL = { scout: "Scout", warden: "Warden", strategos: "Strategos" };
+export const KIND_SYMBOL = { scout: "S", warden: "W", strategos: "C" };
+export const KIND_VALUE = { scout: 1, warden: 2, strategos: 3 };
+export const KIND_REACH = {
+    scout: "Moves up to 2 tiles in a straight line, or 1 diagonally.", warden: "Moves 1 tile, straight.", strategos: "Moves up to 2 tiles in a straight line, or 1 diagonally. Lose it and you lose the game.",
+};
+/** Whether the board is turned half a turn so that the person's own pieces are at the bottom (near edge). Player 1 starts on row 0, the top of the unturned board,
+ *  so a person playing Player 1 sees it turned; Player 2, and anyone watching, sees it as drawn in the rulebook (Player 1 on top). */
+export const viewFlip = (viewer) => viewer === 0;
+export const tileOf = (size, index) => ({ row: Math.floor(index / size), col: index % size });
+export const indexOf = (size, row, col) => row * size + col;
+export const inside = (size, row, col) => row >= 0 && col >= 0 && row < size && col < size;
+const COLS = "ABCDEFGHIJKLM";
+/** "E5": column letter, then the row counted from Player 1's home row (the top of the board). */
+export const tileName = (size, index) => { const t = tileOf(size, index); return `${COLS[t.col] ?? "?"}${t.row + 1}`; };
+/** Tiles ``kind`` can be sent to from ``from``; ``across`` is the tile a two-tile move crosses (an enemy there blocks it when the slot is played). */
+export function reachOf(size, kind, from) {
+    const { row, col } = tileOf(size, from);
+    const out = [];
+    for (const [dr, dc] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        if (!inside(size, row + dr, col + dc))
+            continue;
+        out.push({ to: indexOf(size, row + dr, col + dc), across: null });
+        if (kind !== "warden" && inside(size, row + 2 * dr, col + 2 * dc))
+            out.push({ to: indexOf(size, row + 2 * dr, col + 2 * dc), across: indexOf(size, row + dr, col + dc) });
+    }
+    if (kind !== "warden")
+        for (const [dr, dc] of [[1, 1], [1, -1], [-1, 1], [-1, -1]])
+            if (inside(size, row + dr, col + dc))
+                out.push({ to: indexOf(size, row + dr, col + dc), across: null });
+    return out;
+}
+export function core(size) {
+    const mid = Math.floor(size / 2);
+    return { lo: mid - 1, hi: mid + 1, centre: mid };
+}
+export function coreModifier(size, index) {
+    const { row, col } = tileOf(size, index);
+    const { lo, hi, centre } = core(size);
+    if (row < lo || row > hi || col < lo || col > hi)
+        return 0;
+    return row === centre && col === centre ? 2 : 1;
+}
+/** How many moves a plan must have, as the server states it for this side (every piece must move when fewer than five remain). */
+export function planProblem(plan, required) {
+    if (plan.length < required.min)
+        return required.min === 1 ? "Plan at least one move." : `With ${required.min} pieces left every piece must move.`;
+    if (plan.length > required.max)
+        return `A plan has at most ${required.max} moves.`;
+    return null;
+}
+/** A plan being edited: moves are slots 1..n in order. Each piece moves at most once; clicking a planned piece again changes its move. */
+export class PlanDraft {
+    size;
+    max;
+    moves = [];
+    constructor(size, max) {
+        this.size = size;
+        this.max = max;
+    }
+    get length() { return this.moves.length; }
+    indexOfPiece(piece) { return this.moves.findIndex((m) => m.piece === piece); }
+    has(piece) { return this.indexOfPiece(piece) >= 0; }
+    full() { return this.moves.length >= this.max; }
+    /** Send ``piece`` to ``to``. A piece that already has a move keeps its slot; otherwise the move takes the next slot. Returns false when the plan is full. */
+    set(piece, to) {
+        const at = this.indexOfPiece(piece);
+        const move = { piece, to: [tileOf(this.size, to).row, tileOf(this.size, to).col] };
+        if (at >= 0) {
+            this.moves[at] = move;
+            return true;
+        }
+        if (this.full())
+            return false;
+        this.moves.push(move);
+        return true;
+    }
+    remove(piece) { this.moves = this.moves.filter((m) => m.piece !== piece); }
+    /** Move a planned piece one slot earlier (-1) or later (+1). */
+    shift(piece, by) {
+        const i = this.indexOfPiece(piece);
+        const j = i + by;
+        if (i < 0 || j < 0 || j >= this.moves.length)
+            return;
+        const a = this.moves[i];
+        const b = this.moves[j];
+        if (a && b) {
+            this.moves[i] = b;
+            this.moves[j] = a;
+        }
+    }
+    clear() { this.moves = []; }
+    load(moves) { this.moves = moves.slice(0, this.max); }
+    target(piece) {
+        const m = this.moves[this.indexOfPiece(piece)];
+        return m ? indexOf(this.size, m.to[0], m.to[1]) : null;
+    }
+}
+export const pieceIndex = (id) => (id.startsWith("B") ? 9 : 0) + Number(id.slice(1)) - 1;
+export const pieceId = (index) => `${index < 9 ? "A" : "B"}${(index % 9) + 1}`;
+/** The positions after one resolved slot, from the positions before it: a move that was made lands; every piece the slot eliminated goes. */
+export function applySlot(before, slot) {
+    const next = before.slice();
+    for (const m of slot.moves)
+        if (m.outcome === "moved" || m.outcome === "braced" || m.outcome === "clash")
+            next[pieceIndex(m.piece)] = m.to;
+    for (const id of slot.eliminated)
+        next[pieceIndex(id)] = -1;
+    return next;
+}
+/** Every position of a turn: the start, then after each slot. The last equals ``record.after`` unless a Sudden Death turn or a resignation follows. */
+export function replay(record) {
+    const frames = [record.before.slice()];
+    for (const slot of record.slots)
+        frames.push(applySlot(frames[frames.length - 1] ?? record.before, slot));
+    return frames;
+}
+export function piecesFrom(match, positions) {
+    return match.board.pieces.map((p) => ({ ...p, tile: positions[pieceIndex(p.id)] ?? -1 }));
+}
+export const SIDE_NAME = ["Player 1", "Player 2"];
+export const OTHER = (side) => (side === 0 ? 1 : 0);
+export const OUTCOME_TEXT = {
+    moved: "moves to", void: "is already gone, move wasted", blocked: "cannot jump an enemy to", cancelled: "is cancelled, a friend is on", clash: "collides on",
+    braced: "hits a braced enemy on", idle: "does not move",
+};
+export function describeMove(size, m) {
+    return `${SIDE_NAME[m.side]} ${m.piece} ${OUTCOME_TEXT[m.outcome] ?? m.outcome} ${tileName(size, m.to)}`;
+}
+export const REASON_TEXT = {
+    strategos: "the Strategos was eliminated", core: "held the core with five or more points", tiebreak_centre: "both reached five points: the centre decided",
+    tiebreak_fewest: "both reached five points: fewer pieces used decided", sudden_death: "Sudden Death", turn_limit: "turn limit, decided on core points, centre, then material",
+    resigned: "the other side resigned", annihilation: "the other side has no pieces left", wipeout: "no pieces left on either side",
+    mutual_stop: "both Strategoi fell and both chose to stop", mutual_concede: "both Strategoi fell and the other side stopped", mutual_strategos: "both Strategoi fell in the same slot",
+};
+export const reasonText = (reason) => REASON_TEXT[reason] ?? reason.replace(/_/g, " ");

@@ -1,0 +1,33 @@
+{
+ "format": 1,
+ "built": "2026-12-03T19:54:37+00:00",
+ "files": {
+  "chronos/src/client/api.ts": "cf0598f76cbf516179f08afb80daa4a2f755491cdafac2c7baadd79a93186f64",
+  "chronos/src/client/app.ts": "c3b00e28e40babdda405d6d826f28f4db02863151296a288006aac094ba9ce0e",
+  "chronos/src/client/board-model.ts": "9953fbf7363b73d3778d01a9ebc813852e59a9f67be50599137a56b6f5c38cef",
+  "chronos/src/client/board.ts": "eafe667aca39fb81a5a5ed04de2da6987a6da8382b26dd2e6a364fa29f0a0c79",
+  "chronos/src/client/board3d.ts": "1f3f3464f05de9c1eed2e232c8c4f64bf620df1918892590c054149b11a0f118",
+  "chronos/src/client/camera3d.ts": "951c02fba5a0bfd38d3e93861569cb256091ac213d7d6fcb2b5082fea1f6da2f",
+  "chronos/src/client/chronos.css": "6cc28aa2e7d962e04d615baf654ae40a30dbf39056a88a09fecedee8811dffa3",
+  "chronos/src/client/dialogs.ts": "a0b1fb1fc04d3ef2329ae11f323ceff75c1dc1bfcd84c21372bbe1ebb98e757f",
+  "chronos/src/client/index.html": "c3e57a995fd7db04471361fac0a8460fe136c493f184486ebe7afb2ae3617609",
+  "chronos/src/client/logic.ts": "eef7c1876735db9080aef4f7afee3c7deda08d29c4bf63a9a6e3e051454ba40d",
+  "chronos/src/client/main.ts": "1ed309afe1169050c399040847825667171cdb9528dc94f12c230142b17c7e88",
+  "chronos/src/client/model3d.ts": "cd338333ebd73e987d03062346462a4f66d3c116523f335da5aff7e3c10d39d7",
+  "chronos/src/client/panels.ts": "117991a473b2edd08f28bb44cdcd9395378808fa297703b66407e440026712a1",
+  "chronos/src/client/scene3d.ts": "9d08e2f707676def8c5401bfb0e69d999022029a6e733c68e3f574186867fe60",
+  "chronos/src/client/startup.ts": "6859f7ca42708004835c04bbabdc0be5b45b02c66a36e0fee09e6da869ca30eb",
+  "chronos/src/client/timeline.ts": "9497b6d83ef897fb142887fc369cf1a08a95d58af8b043176da9698338dc4151",
+  "chronos/src/client/types.ts": "c4085bc3e4b9d3b4b52499d4b6be42ec7bb7109afebebbe8a3d7c450161b9be0",
+  "chronos/tsconfig.build.json": "02849ba3aef67e236135e698148d7e24f6ea4bb21dc86b4243b3f9e7806faf93",
+  "tools/tsconfig.json": "309bf1ceb2061eb8d4891b77e21fc980b7a58dcc1c73600ba632c7e5520cf354",
+  "tools/web/src/api.js": "ffde21dd3ecc2609599536892596237645b4d1828e738e78ad447776677f3963",
+  "tools/web/src/api.ts": "1236a33fef2c3c32263f15749086bc449a4502bde2e2d7e89668ab6e911bf722",
+  "tools/web/src/dom.ts": "0025cb4090b8d3b0c22144f7f7e16fe445b3c34c5119df70b96e3dde1b0d04c0",
+  "tools/web/src/icons.ts": "cf95e0b13e788ffda51ff556bab545b0f29e59f3d354198fa483635b60998ee5",
+  "tools/web/src/math3d.ts": "e9be91d3eede324c84bf930b79d9ded5499508134f501ca1e53642e4bde900c8",
+  "tools/web/src/theme.ts": "5dc34bc781c75dc9b222b7aec0b958861653338db10a99c41b83b3e71ded418d",
+  "tools/web/src/ui.ts": "1bdd455dfbf50922b0a4904852b5e2d0d302cccaf6d977fc0eb3098365ad0dca",
+  "tools/web/src/util.ts": "34010cf1897cba7e18b483cad72151333526ddaf82ed117ad3a793264b9441cd"
+ }
+}

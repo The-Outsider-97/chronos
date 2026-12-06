@@ -1,0 +1,80 @@
+/** The dialogs: starting a game, the secret continue/stop choice, and the end of a game. */
+import { h, labelled } from "../../../tools/web/src/dom.js";
+import { openDialog } from "../../../tools/web/src/ui.js";
+import { SIDE_NAME, reasonText } from "./logic.js";
+const MODE_HELP = {
+    "player-slai": "You plan your turns; the SLAI player reads you, searches and learns.",
+    "npc-slai": "Watch the SLAI player take on a scripted opponent. Good for seeing how it adapts.",
+    "player-npc": "You against a scripted opponent, from Rookie to Veteran.",
+};
+function segmented(label, options, current, onChange) {
+    const buttons = options.map((o) => h("button", {
+        type: "button", text: o.text, attrs: { "aria-pressed": String(o.value === current), title: o.hint }, on: { click: () => { for (const [i, b] of buttons.entries())
+                b.setAttribute("aria-pressed", String(options[i]?.value === o.value)); onChange(o.value); } },
+    }));
+    return h("div", { class: "field" }, h("span", { class: "label", text: label }), h("div", { class: "seg", attrs: { role: "group", "aria-label": label } }, buttons));
+}
+export function newGameDialog(app) {
+    const p = app.prefs;
+    let mode = p.mode;
+    let side = p.side === 1 ? 1 : 0;
+    let level = p.npc_level;
+    const sizeSelect = h("select", { class: "input", on: {} }, app.boot.sizes.map((n) => h("option", { value: String(n), text: `${n} × ${n}`, selected: n === p.size })));
+    const levelSelect = h("select", { class: "input" }, app.boot.npcLevels.map((l) => h("option", { value: l.key, text: l.label, selected: l.key === level })));
+    levelSelect.addEventListener("change", () => { level = levelSelect.value; });
+    const help = h("p", { class: "muted", text: MODE_HELP[mode] });
+    const sideField = h("div");
+    const levelField = h("div");
+    const refresh = () => {
+        help.textContent = MODE_HELP[mode];
+        sideField.replaceChildren(mode === "npc-slai" ? segmented("SLAI plays", [{ value: "0", text: "Player 1 (top)" }, { value: "1", text: "Player 2 (bottom)" }], String(side), (v) => { side = v === "1" ? 1 : 0; })
+            : segmented("You play", [{ value: "0", text: "Player 1 (blue)" }, { value: "1", text: "Player 2 (white)" }], String(side), (v) => { side = v === "1" ? 1 : 0; }));
+        levelField.replaceChildren(mode === "player-slai" ? h("span") : labelled(mode === "npc-slai" ? "Scripted opponent" : "Computer opponent", levelSelect, { hint: app.boot.npcLevels.find((l) => l.key === level)?.blurb }));
+    };
+    const modes = segmented("Game", app.boot.modes.map((m) => ({ value: m.key, text: m.label })), mode, (v) => { mode = v; refresh(); });
+    refresh();
+    openDialog({
+        title: "New game", eyebrow: "Chronos", size: "narrow",
+        body: h("div", { css: { display: "grid", gap: "1rem" } }, modes, help, sideField, levelField, labelled("Board", sizeSelect, { hint: "Larger boards add Scouts; the Strategos and Wardens stay in the middle of the home row." })),
+        actions: [{
+                label: "Start", kind: "primary", run: async () => {
+                    await app.newGame({ mode, side, npcLevel: level, size: Number(sizeSelect.value) });
+                    return true;
+                },
+            }],
+    });
+}
+/** The secret decision after both Strategoi fell in the same slot. The other side cannot see this choice until both are made. */
+export function choiceDialog(app) {
+    const m = app.match;
+    if (!m || app.viewer === null)
+        return;
+    const dlg = openDialog({
+        title: "Both Strategoi have fallen", eyebrow: "Secret choice", size: "narrow", noCancel: true,
+        body: h("div", { css: { display: "grid", gap: ".8rem" } }, h("p", { text: "Both Strategoi were eliminated in the same slot. Each side now chooses in secret, and the choices are revealed together." }), h("ul", { class: "plain" }, h("li", { text: "Both continue: the turn goes on, and a wipe-out from here on is a draw." }), h("li", { text: "Both stop: the game is a draw." }), h("li", { text: "One stops: the side that continues wins." })), h("p", { class: "muted", text: m.board.points[app.viewer] > m.board.points[app.viewer === 0 ? 1 : 0] ? "You are ahead on core points." : m.board.points[app.viewer] < m.board.points[app.viewer === 0 ? 1 : 0] ? "You are behind on core points." : "Core points are level." })),
+        actions: [
+            { label: "Stop", run: () => "stop" },
+            { label: "Continue", kind: "primary", run: () => "continue" },
+        ],
+    });
+    void dlg.result.then((choice) => { if (choice)
+        void app.sendChoice(choice); });
+}
+export function gameOverDialog(app) {
+    const m = app.match;
+    if (!m || !m.outcome)
+        return;
+    const o = m.outcome;
+    const you = app.viewer;
+    const headline = o.kind === "draw" ? "It's a draw" : you === null ? `${SIDE_NAME[o.winner]} wins` : o.winner === you ? "You win" : "You lose";
+    const learning = app.decisions.filter((d) => d.kind === "learning").pop();
+    const trained = learning?.learning?.head?.updated;
+    openDialog({
+        title: headline, eyebrow: "Game over", size: "narrow", noCancel: true, cancelLabel: "Close",
+        body: h("div", { css: { display: "grid", gap: ".7rem" } }, h("p", { text: `${o.detail || reasonText(o.reason)}` }), h("div", { class: "result-grid" }, h("span", { class: "muted", text: "Core points" }), h("b", { text: `P1 ${m.board.points[0]} · P2 ${m.board.points[1]}` }), h("span", { class: "muted", text: "Turns played" }), h("b", { text: String(m.turns) }), h("span", { class: "muted", text: "Reason" }), h("b", { text: reasonText(o.reason) }), learning ? h("span", { class: "muted", text: "SLAI learned" }) : null, learning ? h("b", { text: trained ? "Its policy was updated from this game." : "This game is recorded; the policy waits for more games before it updates." }) : null)),
+        actions: [
+            { label: "Review", run: () => { app.setReview(Math.max(0, app.history.length - 1)); return true; } },
+            { label: "New game", kind: "primary", run: () => { window.setTimeout(() => newGameDialog(app), 0); return true; } },
+        ],
+    });
+}

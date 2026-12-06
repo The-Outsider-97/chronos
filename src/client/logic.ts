@@ -1,0 +1,134 @@
+/** Pure game logic for the client (no DOM): where a piece can be sent, how a plan is edited and whether it can be sent, and how a resolved turn is replayed
+ *  slot by slot. The server's rules engine (``rules.py``) is the only authority: this mirrors it so the board can offer legal moves and show a turn happening,
+ *  and the server re-checks every plan. ``tests_ts/logic.test.ts`` replays turns recorded by the real engine to keep the two honest. */
+import type { Kind, MatchView, Piece, PlanMove, Required, Side, SlotRecord, TurnRecord } from "./types.js";
+
+export const SLOTS = 5;
+export const KIND_LABEL: Record<Kind, string> = { scout: "Scout", warden: "Warden", strategos: "Strategos" };
+export const KIND_SYMBOL: Record<Kind, string> = { scout: "S", warden: "W", strategos: "C" };
+export const KIND_VALUE: Record<Kind, number> = { scout: 1, warden: 2, strategos: 3 };
+export const KIND_REACH: Record<Kind, string> = {
+  scout: "Moves up to 2 tiles in a straight line, or 1 diagonally.", warden: "Moves 1 tile, straight.", strategos: "Moves up to 2 tiles in a straight line, or 1 diagonally. Lose it and you lose the game.",
+};
+
+export interface Tile { row: number; col: number }
+/** Whether the board is turned half a turn so that the person's own pieces are at the bottom (near edge). Player 1 starts on row 0, the top of the unturned board,
+ *  so a person playing Player 1 sees it turned; Player 2, and anyone watching, sees it as drawn in the rulebook (Player 1 on top). */
+export const viewFlip = (viewer: Side | null): boolean => viewer === 0;
+export const tileOf = (size: number, index: number): Tile => ({ row: Math.floor(index / size), col: index % size });
+export const indexOf = (size: number, row: number, col: number): number => row * size + col;
+export const inside = (size: number, row: number, col: number): boolean => row >= 0 && col >= 0 && row < size && col < size;
+const COLS = "ABCDEFGHIJKLM";
+/** "E5": column letter, then the row counted from Player 1's home row (the top of the board). */
+export const tileName = (size: number, index: number): string => { const t = tileOf(size, index); return `${COLS[t.col] ?? "?"}${t.row + 1}`; };
+
+export interface Reach { to: number; across: number | null }
+/** Tiles ``kind`` can be sent to from ``from``; ``across`` is the tile a two-tile move crosses (an enemy there blocks it when the slot is played). */
+export function reachOf(size: number, kind: Kind, from: number): Reach[] {
+  const { row, col } = tileOf(size, from);
+  const out: Reach[] = [];
+  for (const [dr, dc] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+    if (!inside(size, row + dr, col + dc)) continue;
+    out.push({ to: indexOf(size, row + dr, col + dc), across: null });
+    if (kind !== "warden" && inside(size, row + 2 * dr, col + 2 * dc)) out.push({ to: indexOf(size, row + 2 * dr, col + 2 * dc), across: indexOf(size, row + dr, col + dc) });
+  }
+  if (kind !== "warden") for (const [dr, dc] of [[1, 1], [1, -1], [-1, 1], [-1, -1]] as const) if (inside(size, row + dr, col + dc)) out.push({ to: indexOf(size, row + dr, col + dc), across: null });
+  return out;
+}
+
+export function core(size: number): { lo: number; hi: number; centre: number } {
+  const mid = Math.floor(size / 2);
+  return { lo: mid - 1, hi: mid + 1, centre: mid };
+}
+export function coreModifier(size: number, index: number): 0 | 1 | 2 {
+  const { row, col } = tileOf(size, index);
+  const { lo, hi, centre } = core(size);
+  if (row < lo || row > hi || col < lo || col > hi) return 0;
+  return row === centre && col === centre ? 2 : 1;
+}
+
+/** How many moves a plan must have, as the server states it for this side (every piece must move when fewer than five remain). */
+export function planProblem(plan: PlanMove[], required: Required): string | null {
+  if (plan.length < required.min) return required.min === 1 ? "Plan at least one move." : `With ${required.min} pieces left every piece must move.`;
+  if (plan.length > required.max) return `A plan has at most ${required.max} moves.`;
+  return null;
+}
+
+/** A plan being edited: moves are slots 1..n in order. Each piece moves at most once; clicking a planned piece again changes its move. */
+export class PlanDraft {
+  moves: PlanMove[] = [];
+  constructor(private readonly size: number, private readonly max: number) {}
+
+  get length(): number { return this.moves.length; }
+  indexOfPiece(piece: string): number { return this.moves.findIndex((m) => m.piece === piece); }
+  has(piece: string): boolean { return this.indexOfPiece(piece) >= 0; }
+  full(): boolean { return this.moves.length >= this.max; }
+
+  /** Send ``piece`` to ``to``. A piece that already has a move keeps its slot; otherwise the move takes the next slot. Returns false when the plan is full. */
+  set(piece: string, to: number): boolean {
+    const at = this.indexOfPiece(piece);
+    const move: PlanMove = { piece, to: [tileOf(this.size, to).row, tileOf(this.size, to).col] };
+    if (at >= 0) { this.moves[at] = move; return true; }
+    if (this.full()) return false;
+    this.moves.push(move);
+    return true;
+  }
+  remove(piece: string): void { this.moves = this.moves.filter((m) => m.piece !== piece); }
+  /** Move a planned piece one slot earlier (-1) or later (+1). */
+  shift(piece: string, by: -1 | 1): void {
+    const i = this.indexOfPiece(piece);
+    const j = i + by;
+    if (i < 0 || j < 0 || j >= this.moves.length) return;
+    const a = this.moves[i];
+    const b = this.moves[j];
+    if (a && b) { this.moves[i] = b; this.moves[j] = a; }
+  }
+  clear(): void { this.moves = []; }
+  load(moves: PlanMove[]): void { this.moves = moves.slice(0, this.max); }
+  target(piece: string): number | null {
+    const m = this.moves[this.indexOfPiece(piece)];
+    return m ? indexOf(this.size, m.to[0], m.to[1]) : null;
+  }
+}
+
+// ------------------------------------------------------------------------------------------------------------------------------------ replaying a played turn
+export type Positions = number[];                         // tile of each piece, A1..A9 then B1..B9; -1 when gone
+export const pieceIndex = (id: string): number => (id.startsWith("B") ? 9 : 0) + Number(id.slice(1)) - 1;
+export const pieceId = (index: number): string => `${index < 9 ? "A" : "B"}${(index % 9) + 1}`;
+
+/** The positions after one resolved slot, from the positions before it: a move that was made lands; every piece the slot eliminated goes. */
+export function applySlot(before: Positions, slot: SlotRecord): Positions {
+  const next = before.slice();
+  for (const m of slot.moves) if (m.outcome === "moved" || m.outcome === "braced" || m.outcome === "clash") next[pieceIndex(m.piece)] = m.to;
+  for (const id of slot.eliminated) next[pieceIndex(id)] = -1;
+  return next;
+}
+/** Every position of a turn: the start, then after each slot. The last equals ``record.after`` unless a Sudden Death turn or a resignation follows. */
+export function replay(record: TurnRecord): Positions[] {
+  const frames: Positions[] = [record.before.slice()];
+  for (const slot of record.slots) frames.push(applySlot(frames[frames.length - 1] ?? record.before, slot));
+  return frames;
+}
+
+export function piecesFrom(match: MatchView, positions: Positions): Piece[] {
+  return match.board.pieces.map((p) => ({ ...p, tile: positions[pieceIndex(p.id)] ?? -1 }));
+}
+
+export const SIDE_NAME = ["Player 1", "Player 2"] as const;
+export const OTHER = (side: Side): Side => (side === 0 ? 1 : 0);
+
+export const OUTCOME_TEXT: Record<string, string> = {
+  moved: "moves to", void: "is already gone, move wasted", blocked: "cannot jump an enemy to", cancelled: "is cancelled, a friend is on", clash: "collides on",
+  braced: "hits a braced enemy on", idle: "does not move",
+};
+export function describeMove(size: number, m: { side: Side; piece: string; to: number; outcome: string }): string {
+  return `${SIDE_NAME[m.side]} ${m.piece} ${OUTCOME_TEXT[m.outcome] ?? m.outcome} ${tileName(size, m.to)}`;
+}
+
+export const REASON_TEXT: Record<string, string> = {
+  strategos: "the Strategos was eliminated", core: "held the core with five or more points", tiebreak_centre: "both reached five points: the centre decided",
+  tiebreak_fewest: "both reached five points: fewer pieces used decided", sudden_death: "Sudden Death", turn_limit: "turn limit, decided on core points, centre, then material",
+  resigned: "the other side resigned", annihilation: "the other side has no pieces left", wipeout: "no pieces left on either side",
+  mutual_stop: "both Strategoi fell and both chose to stop", mutual_concede: "both Strategoi fell and the other side stopped", mutual_strategos: "both Strategoi fell in the same slot",
+};
+export const reasonText = (reason: string): string => REASON_TEXT[reason] ?? reason.replace(/_/g, " ");

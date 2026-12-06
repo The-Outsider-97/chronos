@@ -1,0 +1,95 @@
+/** The shapes the Chronos server sends (see ``match.py``, ``rules.py`` and ``app.py``). Plans are secret until a turn is played: nothing here ever carries a
+ *  pending plan of the other side, only the records of turns already resolved. */
+
+export type Side = 0 | 1;
+export type Kind = "scout" | "warden" | "strategos";
+export type SeatKind = "player" | "npc" | "slai";
+export type ModeKey = "player-slai" | "npc-slai" | "player-npc";
+export type Phase = "planning" | "choice" | "over";
+export type Learning = "off" | "evaluate" | "train";
+
+export interface Seat { kind: SeatKind; level?: string }
+export interface Piece { id: string; side: Side; kind: Kind; tile: number }
+export interface Required { min: number; max: number }
+export interface BoardView {
+  size: number; turn: number; suddenDeath: boolean; strategoiGone: boolean;
+  points: [number, number]; pieces: Piece[]; centreHolder: Side | null;
+}
+export interface Outcome { kind: "win" | "draw" | "mutual"; winner: Side | null; reason: string; detail: string }
+
+/** A move as the server records it in a turn (``from`` is null for a move voided because the piece was already gone). */
+export interface MoveRecord { side: Side; piece: string; from: number | null; to: number; outcome: string; eliminated: string[] }
+export interface SlotRecord { slot: number; moves: MoveRecord[]; eliminated: string[]; points: [number, number] }
+export interface PlanMove { piece: string; to: [number, number] }
+export interface TurnRecord {
+  turn: number; suddenDeath: boolean; before: number[]; plans: [PlanMove[], PlanMove[]]; slots: SlotRecord[];
+  choices: [string, string] | null; outcome: Outcome | null; after: number[]; points: [number, number]; note?: string;
+}
+
+export interface Stats { [key: string]: number }
+export interface StyleValue { style: string; value: number; worst: number; risk: number; moves: number }
+export interface Tactic { id: string; note: string; favors: Record<string, number> }
+export interface OpponentView {
+  key: string; games: number; turnsSeen: number; confidence: number; distribution: Record<string, number>; likelyStyle: string; movesMean: number;
+  strategosRate: number; forecastHits: number; forecastTotal: number; features: Record<string, number>;
+}
+/** What the SLAI player thought about one of its turns (stored only once the turn has been played). */
+export interface Explanation {
+  kind?: string; turn: number; side: number; style?: string; styleLabel?: string; learnerChose?: string | null;
+  learner?: { mode: string; used: boolean; probability?: number; greedy?: boolean; policy?: string };
+  ms?: number; stages?: Record<string, string>; tags?: string[]; tactics?: Tactic[]; masked?: string[]; priors?: Record<string, number>;
+  styleValues?: Record<string, number>; opponent?: OpponentView;
+  search?: { samples: number; simulations: number; candidates: number; securityLevel: number; lambda: number; probability: number; overridden: boolean; truncated: boolean };
+  plan?: { value: number; worstQuarter: number; strategosRisk: number; winChance: number; loseChance: number; moves: number };
+  risk?: string; alternatives?: StyleValue[];
+}
+/** What the server keeps about each computer decision once its turn has been played: ``slai`` carries the reasoning, ``npc`` the level, ``learning`` what the
+ *  finished game did to the policy (``side`` is -1 for it). */
+export interface Decision { turn: number; side: number; kind: "slai" | "npc" | "learning" | "choice"; level?: string; explanation?: Explanation; learning?: LearningOutcome; choice?: string }
+export interface LearningOutcome { status?: string; head?: { updated?: boolean; skip_reason?: string | null } & Record<string, unknown>; [key: string]: unknown }
+
+export interface MatchView {
+  id: string; mode: ModeKey; modeLabel: string; seats: [Seat, Seat]; seed: number; phase: Phase;
+  rules: { size: number; movesPerTurn: number; winPoints: number; maxTurns: number };
+  board: BoardView; planned: [boolean, boolean]; needsChoice: [boolean, boolean]; required: [Required, Required];
+  outcome: Outcome | null; history: TurnRecord[]; historyFrom: number; turns: number; viewer: Side | null;
+  decisions: Decision[]; log: string[]; current: boolean;
+}
+export interface MatchSummary {
+  id: string; mode: ModeKey; modeLabel: string; seats: [Seat, Seat]; turns: number; phase: Phase; winner: Side | null; reason: string | null;
+  points: [number, number]; pieces: [number, number]; created: number; size: number;
+}
+export interface ScoreGroup { matchup: string; a: string; b: string; games: number; winsA: number; winsB: number; draws: number; avgTurns: number; reasons: Record<string, number> }
+export interface Scoreboard { games: number; groups: ScoreGroup[] }
+
+export interface Prefs { mode: ModeKey; side: Side; npc_level: string; size: number; learning: Learning; think: string; [key: string]: unknown }
+export interface AgentStatus {
+  state: string; class: string; error: string | null; calls: number; ok: number; failures: number; timeouts: number; skipped: number; breakerOpen: boolean;
+  lastError: string | null; ladder: { initialized: boolean; healthy: boolean; called: boolean; executed: boolean }; latencyMs: { p50: number | null; p95: number | null; max: number | null };
+  label: string; purpose: string;
+}
+export interface BridgeStatus {
+  ready: number; total: number; agents: Record<string, AgentStatus>; planning: { decompositions: number; stylesMasked: number }; risk: { verdicts: number; vetoes: number };
+  telemetry: { batchesSent: number; pending: number }; forecast: Record<string, unknown>;
+}
+export interface LearningStatus {
+  mode: Learning; available: boolean; error?: string | null; schema?: string; stateDir?: string; live?: number; ledger?: number;
+  head?: { policyId: string; trainingStep: number; consumedEpisodes: number; consumedTransitions: number; parameterHash: string; parametersChangedThisRun: boolean; restore: string;
+           lastUpdate: { updated: boolean | null; skip_reason: string | null; grad_norm: number | null; mean_return: number | null } };
+  pipeline?: { decisionsRecorded: number; rewardEventsRecorded: number; episodesFinished: number; optimizerSteps: number; parametersChanged: boolean; checkpointsSaved: number; checkpointsRestored: number };
+}
+export interface SlaiStatus {
+  available: boolean; stats?: Stats; config?: { thinkMs: number; samples: number; perStyle: number; styleBonus: number }; last?: Explanation;
+  tactics?: { opened: boolean; tactics: number; searches: number; errors: number; lastError: string | null };
+  learning?: LearningStatus; agents?: BridgeStatus;
+}
+export interface NpcLevel { key: string; label: string; blurb?: string }
+export interface Bootstrap {
+  app: { name: string; version: string; slai: Record<string, unknown> }; prefs: Prefs; recovered: boolean; restored: boolean;
+  modes: Array<{ key: ModeKey; label: string }>; npcLevels: NpcLevel[]; sizes: number[]; styles: Array<{ key: string; label: string }>;
+  rules: { movesPerTurn: number; winPoints: number; maxTurns: number; values: number[]; kinds: string[]; lineup: string[] };
+  slai: { available: boolean; learning: LearningStatus; agents: BridgeStatus | null }; current: MatchSummary | null; storage: { dataDir: string }; limits: { maxAutoTurns: number };
+  models: { styles: Array<{ key: string; label: string }>; available: boolean };
+}
+export interface Played { match: MatchView; turnsPlayed: number }
+export interface Advice { plan: PlanMove[]; explanation: Explanation }
