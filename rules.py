@@ -4,7 +4,7 @@ asks this module; nothing re-implements a rule.
 Board and pieces
     A square board (9x9; 11x11 and 13x13 are accepted variants), the middle 3x3 is the *core* and its middle tile the *centre* (x2). Each side has nine pieces
     on its home row, in the order  Scout Scout Scout Warden Strategos Warden Scout Scout Scout. Values: Strategos 3, Warden 2, Scout 1.
-    Strategos and Scout move up to two tiles orthogonally or one diagonally (Manhattan distance <= 2); a Warden moves one tile orthogonally.
+    Strategos moves one adjacent tile in any of eight directions. A Scout moves up to two tiles orthogonally or one diagonally; a Warden moves one tile orthogonally.
 
 A turn
     Both sides secretly write a plan of moves (at most five, never the same piece twice, at least one). With fewer than five pieces a side must move every
@@ -22,7 +22,7 @@ Resolving one slot (see ``resolve_slot``), in this order for each move
 Winning (checked after every slot, in this order)
     Strategos eliminated  ->  annihilation (a side with no piece left; both sides empty is a draw)  ->  five core points. When both sides have five or
     more at once: the side on the centre wins, else the side that used fewer pieces for its points, else a Sudden Death turn (most core points after one
-    more full turn wins, equal is a draw).
+    more full turn wins, equal is a draw). Below the target, if either side's remaining scoring potential is insufficient, the first core-point lead wins.
 """
 from __future__ import annotations
 
@@ -37,6 +37,8 @@ LINEUP = (SCOUT, SCOUT, SCOUT, WARDEN, STRATEGOS, WARDEN, SCOUT, SCOUT, SCOUT)
 PIECES_PER_SIDE = 9
 SIDE_LETTERS = ("A", "B")
 SIZES = (9, 11, 13)
+RULES_VERSION = "chronos.rules.v2"
+STRATEGOS_DIRECTIONS = ((-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1))
 
 CONTINUE, STOP = "continue", "stop"
 CHOICES = (CONTINUE, STOP)
@@ -109,11 +111,11 @@ def strategos_of(side: int) -> int:
 
 # ---------------------------------------------------------------------------------------------------------------------------------------- geometry
 @lru_cache(maxsize=None)
-def reach_table(size: int) -> tuple[tuple[tuple[tuple[int, int], ...], ...], tuple[tuple[tuple[int, int], ...], ...]]:
-    """Per tile, the tiles a Strategos/Scout (``long``) and a Warden (``short``) can move to, each as ``(destination, middle)``; ``middle`` is the tile a
-    two-tile move crosses, or -1. Diagonal and one-tile moves cross nothing."""
+def reach_table(size: int) -> tuple[tuple[tuple[tuple[int, int], ...], ...], ...]:
+    """Geometry indexed by piece kind, then tile. Only Scouts have a crossed middle tile."""
     long_: list[tuple[tuple[int, int], ...]] = []
     short: list[tuple[tuple[int, int], ...]] = []
+    strategos: list[tuple[tuple[int, int], ...]] = []
     for r in range(size):
         for c in range(size):
             lo: list[tuple[int, int]] = []
@@ -131,11 +133,13 @@ def reach_table(size: int) -> tuple[tuple[tuple[tuple[int, int], ...], ...], tup
                     lo.append((r1 * size + c1, -1))
             long_.append(tuple(lo))
             short.append(tuple(sh))
-    return tuple(long_), tuple(short)
+            strategos.append(tuple(((r + dr) * size + c + dc, -1) for dr, dc in STRATEGOS_DIRECTIONS
+                                    if 0 <= r + dr < size and 0 <= c + dc < size))
+    return tuple(long_), tuple(short), tuple(strategos)
 
 
 def reach(size: int, kind: int, cell: int) -> tuple[tuple[int, int], ...]:
-    return reach_table(size)[1 if kind == WARDEN else 0][cell]
+    return reach_table(size)[kind][cell]
 
 
 def middle_of(size: int, kind: int, src: int, dst: int) -> int | None:
@@ -151,16 +155,19 @@ def rc(size: int, cell: int) -> tuple[int, int]:
 
 
 def in_core(rules: Rules, cell: int) -> bool:
-    r, c = divmod(cell, rules.size)
-    return rules.core_lo <= r <= rules.core_hi and rules.core_lo <= c <= rules.core_hi
+    return modifier(rules, cell) > 0
+
+
+@lru_cache(maxsize=3)
+def modifier_table(size: int) -> tuple[int, ...]:
+    mid = size // 2
+    return tuple(2 if r == mid and c == mid else int(abs(r - mid) <= 1 and abs(c - mid) <= 1)
+                 for r in range(size) for c in range(size))
 
 
 def modifier(rules: Rules, cell: int) -> int:
     """The core multiplier of a tile: 2 on the centre, 1 elsewhere on the core, 0 outside it."""
-    r, c = divmod(cell, rules.size)
-    if r == rules.mid and c == rules.mid:
-        return 2
-    return 1 if in_core(rules, cell) else 0
+    return modifier_table(rules.size)[cell]
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------------- state
@@ -382,6 +389,31 @@ class Outcome:
         return {"kind": self.kind, "winner": self.winner, "reason": self.reason, "detail": self.detail}
 
 
+@lru_cache(maxsize=32)
+def scoring_multipliers(rules: Rules) -> tuple[int, ...]:
+    """Available scoring capacity, ignoring occupancy and access (an optimistic bound)."""
+    return tuple(sorted((m for t in range(rules.size ** 2) if (m := modifier(rules, t)) > 0), reverse=True))
+
+
+def maximum_core_points(state: State, side: int) -> int:
+    """Sound upper bound: match the highest surviving values to the highest scoring multipliers.
+
+    For nine pieces and the current core this is surviving material plus its largest value.
+    Ignoring enemies, distance and mandatory movement can overestimate, never falsely rule out five.
+    Capacity is derived from the rules so additional pieces cannot all occupy the one centre.
+    """
+    values = sorted((VALUE[kind_of(p)] for p in state.alive(side)), reverse=True)
+    return sum(v * m for v, m in zip(values, scoring_multipliers(state.rules)))
+
+
+def scoring_potential(state: State) -> tuple[int, int]:
+    return maximum_core_points(state, 0), maximum_core_points(state, 1)
+
+
+def alternative_victory_active(state: State) -> bool:
+    return not state.sudden_death and min(scoring_potential(state)) < state.rules.win_points
+
+
 def check_end(state: State, *, final_slot: bool = True) -> Outcome | None:
     """The result of the position after a slot, or ``None`` when play goes on. See the module text for the order."""
     rules = state.rules
@@ -413,6 +445,25 @@ def check_end(state: State, *, final_slot: bool = True) -> Outcome | None:
         return Outcome("win", 0, "core", f"{p0} core points.")
     if p1 >= win:
         return Outcome("win", 1, "core", f"{p1} core points.")
+    potential = scoring_potential(state)
+    if min(potential) < win and p0 != p1:
+        return Outcome("win", 0 if p0 > p1 else 1, "insufficient_scoring_potential",
+                       f"At least one side can no longer reach {win} core points (maximum {potential[0]} v {potential[1]}); "
+                       f"the first core-point lead wins: {p0} v {p1}.")
+    return None
+
+
+def finish_turn_outcome(state: State, end: Outcome | None, *, was_sudden_death: bool) -> Outcome | None:
+    """Authoritative turn boundary, shared by live matches and search simulations."""
+    if end is not None and end.kind == "sudden_death":
+        state.sudden_death = True
+        return None
+    if end is not None:
+        return end
+    if was_sudden_death:
+        return settle_sudden_death(state)
+    if state.turn >= state.rules.max_turns:
+        return adjudicate_turn_limit(state)
     return None
 
 
@@ -469,13 +520,21 @@ def resolve_turn(state: State, plans: Sequence[Sequence[Move]], *, start_slot: i
     so the caller can collect the two secret choices and resume with ``start_slot=result.next_slot``."""
     res = TurnResult()
     slots = max(len(plans[0]), len(plans[1]))
+    if start_slot > 0:
+        # A mutual-Strategos choice resumes the same resolved position, even at the last slot.
+        end = check_end(state)
+        if end is not None:
+            res.outcome, res.next_slot = end, start_slot
+            res.finished = end.kind != "mutual"
+            return res
     for k in range(start_slot, slots):
         moves = [plans[s][k] if k < len(plans[s]) else None for s in (0, 1)]
         entries: list[dict[str, Any]] | None = [] if log else None
         dead, _ = resolve_slot(state, moves, entries)
         end = check_end(state)
         if log:
-            res.slots.append({"slot": k, "moves": entries, "eliminated": [piece_id(p) for p in dead], "points": list(state.core_points())})
+            res.slots.append({"slot": k, "moves": entries, "eliminated": [piece_id(p) for p in dead], "points": list(state.core_points()),
+                              "scoringPotential": list(scoring_potential(state)), "alternativeVictory": alternative_victory_active(state)})
         if end is not None and end.kind in ("win", "draw"):
             res.outcome, res.next_slot = end, k + 1
             return res

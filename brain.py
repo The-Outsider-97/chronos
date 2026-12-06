@@ -74,7 +74,7 @@ def opponent_key(match: Match, side: int) -> str:
 
 
 def state_of(record: dict[str, Any], rules: R.Rules, key: str = "before") -> State:
-    return State(rules, record[key], record["turn"], False, bool(record.get("suddenDeath")))
+    return State(rules, record[key], record["turn"], bool(record.get("strategoiGoneBefore")), bool(record.get("suddenDeath")))
 
 
 class SlaiBrain:
@@ -156,12 +156,12 @@ class SlaiBrain:
                              override_margin=cfg.override_margin)
         # the risk second opinion
         risk_note = "not needed"
-        if final.risk >= 0.4 and not state.strategoi_gone:
+        if final.risk >= 0.4 and not state.strategoi_gone and final.win < 1.0:
             verdict, how_r = self.bridge.risk_opinion(final.risk, {"turn": state.turn, "side": side, "style": final.style}, cfg.risk_budget_s)
             stages["collaborative"] = how_r
             risk_note = f"{verdict}: {how_r}"
             if verdict == "veto":
-                safer = [c for c in result.candidates if c.risk < final.risk and c.mean >= final.mean - 0.25]
+                safer = [c for c in result.candidates if c.risk < final.risk and c.mean >= final.mean - 0.25 and c.lose <= final.lose]
                 if safer:
                     final = min(safer, key=lambda c: (c.risk, -c.mean))
                     self.stats["vetoes"] += 1
@@ -180,7 +180,8 @@ class SlaiBrain:
             "ms": round(ms, 1), "stages": stages, "tags": sorted(tags), "tactics": used, "masked": masked, "priors": {s: round(prior[s], 3) for s in STYLES},
             "styleValues": {s: round(v, 3) for s, v in style_value.items()}, "opponent": {**model.view(), "key": key_opp}, "search": {
                 "samples": result.samples, "simulations": result.sims, "candidates": len(result.candidates), "securityLevel": round(result.security, 3),
-                "lambda": info["lambda"], "probability": info["probability"], "overridden": info["overridden"], "truncated": result.truncated},
+                "lambda": info["lambda"], "probability": info["probability"], "overridden": info["overridden"], "truncated": result.truncated,
+                "cacheHits": result.cache_hits, "evaluations": result.evaluations, "exhaustiveOpponent": result.exhaustive_opponent},
             "plan": {"value": round(final.mean, 3), "worstQuarter": round(final.worst, 3), "strategosRisk": round(final.risk, 3), "winChance": round(final.win, 3),
                      "loseChance": round(final.lose, 3), "moves": len(final.plan)},
             "risk": risk_note, "alternatives": [{"style": c.style, "value": round(c.mean, 3), "worst": round(c.worst, 3), "risk": round(c.risk, 3), "moves": len(c.plan)} for c in top],
@@ -198,12 +199,14 @@ class SlaiBrain:
     # ------------------------------------------------------------------------------------------------------------------ learning from what was revealed
     def observe(self, match: Match, record: dict[str, Any]) -> None:
         """A turn has been resolved: every SLAI seat reads what its opponent really played."""
-        if not record.get("slots") and not record.get("plans"):
+        if self.learner.mode == "off" or (not record.get("slots") and not record.get("plans")):
             return
         rules = match.rules
         before = state_of(record, rules)
         for side in (0, 1):
             if match.kind(side) != "slai":
+                continue
+            if str(side) in record.get("reads", {}):
                 continue
             foe = 1 - side
             plan = [(R.piece_from_id(m["piece"]), m["to"][0] * rules.size + m["to"][1]) for m in record["plans"][foe]]
@@ -221,8 +224,9 @@ class SlaiBrain:
                 continue
             out[str(side)] = self.learner.finish((match.id, side), winner)
             key = opponent_key(match, side)
-            self.book.get(key).end_game()
-            self.book.save(key)
+            if self.learner.mode != "off" and out[str(side)].get("status") == "finished":
+                self.book.get(key).end_game()
+                self.book.save(key)
         self.bridge.flush()
         return out
 

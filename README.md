@@ -1,9 +1,10 @@
 # Chronos: Clash of Wills
 
 A simultaneous-move strategy game on a 9 × 9 board (11 × 11 and 13 × 13 also available), rewritten on the current SLAI. Both sides secretly plan up to five moves;
-the moves then play out slot by slot, so pieces can clash, block and swap. Win by eliminating the enemy **Strategos** or by holding **five core points**.
+the moves then play out slot by slot, so pieces can clash, block and swap. Win by eliminating the enemy **Strategos**, holding **five core points**, or taking the first
+core-point lead once either side's remaining scoring potential is below five. Tied points keep play going.
 
-* **Player v. SLAI**: you against a player that reads you, searches, mixes its play and **learns** from every game.
+* **Player v. SLAI**: you against a player that searches, mixes its play and can learn from completed games when **Train** is enabled.
 * **NPC v. SLAI**: watch SLAI take on a Rookie, Regular or Veteran, a turn at a time or to the end.
 * **Player v. NPC**: you against a scripted opponent.
 
@@ -27,6 +28,10 @@ choices (turn limit, search size, ports) are in `configs/config.yaml`.
 The web client is built with `npm install` then `npm run build` in this folder (or start with `--dev`, which builds it when it is missing or out of date).
 
 ## Playing
+
+The **Strategos moves exactly one adjacent tile in any of eight directions**. Scouts retain their two-tile straight/one-tile diagonal movement; Wardens retain their
+one-tile straight movement. Rules are versioned as `chronos.rules.v2`: completed older games remain replayable; unfinished older games must be restarted. Old learning
+weights and opponent observations are isolated from the revised semantics.
 
 * **Plan.** Click one of your pieces: the tiles it can reach light up (dashed tiles are two steps away and are blocked by an enemy in between; a yellow dot means one of
   your own pieces is there and the move would be cancelled). Click a tile, or drag the piece onto it. Moves take the slots in order; use the arrows on a slot to reorder, the
@@ -64,6 +69,18 @@ geometry tool: every tile is a named box (`A1` ... ) carrying `chronos:*` metada
 
 * [docs/RULES.md](docs/RULES.md): the rules as implemented, and every place where the printed sheet was unclear and what was decided.
 * [docs/SLAI.md](docs/SLAI.md): how the SLAI player decides and learns, what is reused from SLAI, and how it reports what really ran.
+* [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md): pinned revisions, measured results, verification limits and adoption requirements.
+
+Headless training and frozen evaluation reuse the live match, brain, learning service and checkpoint manager. Use an isolated output directory:
+
+```powershell
+python -m applications.chronos.training --data-dir tmp/chronos-experiment --mode train --games 48 --curriculum
+python -m applications.chronos.training --data-dir tmp/chronos-experiment --mode evaluate --games 48 --seed 811791 --namespace heldout
+```
+
+SLAI's external-learning dispatcher must forward `schema_fingerprint` to `ExternalLearningConfig`. Chronos refuses to enable learning if that binding is absent,
+and reports the reason while search remains functional. `--memory-policy` explicitly runs a disposable experiment without checkpoint persistence; it does not validate
+durable training. Self-play uses two SLAI seats in the headless runner; the interactive game modes are unchanged.
 
 ## Layout
 

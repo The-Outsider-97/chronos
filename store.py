@@ -12,6 +12,7 @@ from typing import Any
 
 from ..tools.database import Database, Migration
 from .match import Match
+from .rules import RULES_VERSION
 
 MIGRATIONS = (
     Migration(1, "games and opponent models", (
@@ -55,7 +56,7 @@ class Store:
                  "reason": r["reason"], "turns": r["turns"], "size": r["size"], "points": [r["points0"], r["points1"]]} for r in rows]
 
     def latest_unfinished(self) -> str | None:
-        row = self.db.row("SELECT id FROM matches WHERE phase != 'over' ORDER BY updated DESC LIMIT 1")
+        row = self.db.row("SELECT id FROM matches WHERE phase != 'over' AND json_extract(doc, '$.rulesVersion') = ? ORDER BY updated DESC LIMIT 1", (RULES_VERSION,))
         return None if row is None else str(row["id"])
 
     def scoreboard(self) -> dict[str, Any]:

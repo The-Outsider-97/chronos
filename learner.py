@@ -21,15 +21,18 @@ import os
 import threading
 import time
 from typing import Any, Callable
+from pathlib import Path
 
+from ..tools.database import Database, Migration
 from .heur import STYLES
+from .rules import RULES_VERSION
 
-LEARNING_SCHEMA = "chronos.learning.v1"
+LEARNING_SCHEMA = "chronos.learning.v2"
 MODES = ("off", "evaluate", "train")
 HEAD = "style"
 FEATURES = ("turn", "own_pieces", "foe_pieces", "own_material", "foe_material", "own_points", "foe_points", "own_core_pieces", "foe_core_pieces", "centre", "own_exposure",
             "foe_exposure", "own_progress", "foe_progress", "opp_aggression", "opp_core_pref", "opp_defence", "opp_strategos", "opp_confidence", "opp_predictability",
-            "few_pieces", "no_strategoi", "sudden_death", "bias")
+            "few_pieces", "no_strategoi", "sudden_death", "own_scoring_potential", "foe_scoring_potential", "first_lead_wins", "bias")
 LEDGER_KEEP = 4096
 IDLE_ABORT_S = 900.0
 DEFAULT_HYPER = {"learning_rate": 0.05, "gamma": 0.999, "baseline_momentum": 0.9, "entropy_coef": 0.0, "weight_decay": 0.0, "max_grad_norm": 5.0,
@@ -37,7 +40,7 @@ DEFAULT_HYPER = {"learning_rate": 0.05, "gamma": 0.999, "baseline_momentum": 0.9
 
 
 def schema_fingerprint() -> str:
-    blob = json.dumps({"schema": LEARNING_SCHEMA, "head": HEAD, "features": list(FEATURES), "actions": list(STYLES)}, sort_keys=True)
+    blob = json.dumps({"schema": LEARNING_SCHEMA, "rules": RULES_VERSION, "head": HEAD, "features": list(FEATURES), "actions": list(STYLES)}, sort_keys=True)
     return hashlib.sha256(blob.encode()).hexdigest()
 
 
@@ -54,7 +57,9 @@ def feature_vector(sit: dict[str, Any], model: dict[str, float]) -> list[float]:
          0.0 if holder is None else (1.0 if holder == side else -1.0), min(1.0, sit["own_exposure"] / 3.0), min(1.0, sit["foe_exposure"] / 3.0),
          clip01(1.0 - sit["own_progress"] / max(1.0, float(sit["size"]))), clip01(1.0 - sit["foe_progress"] / max(1.0, float(sit["size"]))),
          model["aggression"], model["core_pref"], model["defence"], model["strategos_activity"], model["confidence"], model["predictability"],
-         1.0 if sit["own_n"] < 5 else 0.0, 1.0 if sit["gone"] else 0.0, 1.0 if sit["sudden_death"] else 0.0, 1.0]
+         1.0 if sit["own_n"] < 5 else 0.0, 1.0 if sit["gone"] else 0.0, 1.0 if sit["sudden_death"] else 0.0,
+         clip01(sit["own_potential"] / (2.0 * sit["win"])), clip01(sit["foe_potential"] / (2.0 * sit["win"])),
+         1.0 if sit["alternative_victory"] else 0.0, 1.0]
     assert len(v) == len(FEATURES)
     return [float(x) for x in v]
 
@@ -67,10 +72,11 @@ def potential(sit: dict[str, Any]) -> float:
 
 
 class _Live:
-    __slots__ = ("episode_id", "phi", "ids", "decisions", "tick", "seen", "started")
+    __slots__ = ("episode_id", "phi", "ids", "decisions", "tick", "seen", "started", "last_pick")
 
     def __init__(self, episode_id: str, now: float) -> None:
         self.episode_id, self.phi, self.ids, self.decisions, self.tick, self.seen, self.started = episode_id, None, [], 0, -1, now, False
+        self.last_pick: tuple[str, dict[str, Any]] | None = None
 
 
 class ChronosLearner:
@@ -90,6 +96,7 @@ class ChronosLearner:
                   "episodes_unknown": 0, "episodes_aborted": 0, "updates_applied": 0, "updates_skipped": 0, "executed_overrides": 0}
         self.last_error: str | None = None
         self.initial_hash = ""
+        self._receipts: Database | None = None
         self.hyper = {**DEFAULT_HYPER, **(hyper or {})}
         self._dispatch: Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]] | None = None
         self.seed, self.min_episodes, self.max_episodes, self.autosave_every = seed, min_episodes, max_episodes, autosave_every
@@ -114,6 +121,11 @@ class ChronosLearner:
                                        "restore_on_start": True, "max_live_episodes": 64, "schema_fingerprint": fp})
         if res.get("status") != "ok":
             self.error = f"{res.get('code')}: {res.get('message')}"
+            self.services.clear()
+            return
+        service = self.services.get(f"chronos.{HEAD}")
+        if getattr(getattr(service, "config", None), "schema_fingerprint", None) != fp:
+            self.error = "SLAI's external-learning dispatcher did not bind the rules/features fingerprint; update SLAI before enabling learning."
             self.services.clear()
             return
         self.initial_hash = res["policy"]["parameter_hash"]
@@ -152,7 +164,8 @@ class ChronosLearner:
                 for line in f.readlines()[-LEDGER_KEEP:]:
                     try:
                         rec = json.loads(line)
-                        self.ledger[rec["token"]] = rec
+                        if rec.get("schema") == schema_fingerprint():
+                            self.ledger[rec["token"]] = rec
                     except (ValueError, KeyError):
                         continue                                           # a torn last line from an interrupted write must not block start-up
         except OSError as exc:
@@ -173,6 +186,44 @@ class ChronosLearner:
                 os.fsync(f.fileno())
         except OSError as exc:
             self.last_error = f"ledger write failed: {exc}"
+
+    def _receipt_db(self) -> Database | None:
+        if self.state_dir is None:
+            return None
+        if self._receipts is None:
+            self._receipts = Database(Path(self.state_dir) / "receipts.sqlite3", (
+                Migration(1, "at-most-once episode claims", (
+                    "CREATE TABLE receipts (schema TEXT NOT NULL, token TEXT NOT NULL, doc TEXT NOT NULL, PRIMARY KEY (schema, token))",)),))
+            self._receipts.execute("PRAGMA synchronous=FULL")
+        return self._receipts
+
+    def _receipt(self, token: str) -> dict[str, Any] | None:
+        if token in self.ledger:
+            return self.ledger[token]
+        db = self._receipt_db()
+        try:
+            row = db.row("SELECT doc FROM receipts WHERE schema = ? AND token = ?", (schema_fingerprint(), token)) if db else None
+            return json.loads(row["doc"]) if row else None
+        finally:
+            self.close()
+
+    def _claim(self, token: str) -> bool:
+        db = self._receipt_db()
+        if db is None:
+            return True
+        rec = {"status": "interrupted", "token": token, "schema": schema_fingerprint()}
+        # Commit before updating the policy. A crash in between is explicitly indeterminate;
+        # it may lose that episode's update but can never pay it a second time after restart.
+        try:
+            return db.execute("INSERT OR IGNORE INTO receipts VALUES (?, ?, ?)",
+                              (schema_fingerprint(), token, json.dumps(rec))).rowcount == 1
+        finally:
+            self.close()
+
+    def close(self) -> None:
+        if self._receipts is not None:
+            self._receipts.close()
+            self._receipts = None
 
     # ------------------------------------------------------------------------------------------------------------------ helpers
     def active(self) -> bool:
@@ -209,8 +260,14 @@ class ChronosLearner:
             return None
         now = time.monotonic()
         with self.lock:
-            if self._token(key) in self.ledger:
-                return None                                                # this game was already finished: a late request can neither restart nor extend it
+            if key not in self.live:
+                try:
+                    if self._receipt(self._token(key)) is not None:
+                        return None                                        # no late request may restart a completed episode
+                except Exception as exc:
+                    self.last_error = f"episode receipt unavailable: {exc}"
+                    self.c["fallbacks"] += 1
+                    return None
             lv = self.live.get(key)
             if lv is None:
                 if len(self.live) >= 32:
@@ -228,16 +285,23 @@ class ChronosLearner:
                 self.c["episodes_started"] += 1
             if turn < lv.tick:
                 return None                                                # time went backwards inside one game: not a coherent trajectory
+            if turn == lv.tick:
+                return lv                                                  # retried decision: no second shaping reward or cleared ids
             lv.seen, lv.tick = now, turn
             phi = potential(sit)
             if lv.phi is not None and self.shaping:
-                r = self.shaping * (phi - lv.phi)
+                r = self.shaping * (self.hyper["gamma"] * phi - lv.phi)
                 for did in lv.ids:
                     res = self._call({"op": "feedback", "name": f"chronos.{HEAD}", "episode_id": lv.episode_id, "decision_id": did, "reward": r})
                     if res.get("status") == "ok":
                         self.c["feedback"] += 1
+                    else:
+                        self.last_error = f"feedback failed: {res.get('code')}: {res.get('message')}"
+                        self._abort(key, "feedback_failure")
+                        return None
             lv.phi = phi
             lv.ids = []
+            lv.last_pick = None
             return lv
 
     def choose(self, lv: _Live, turn: int, x: list[float], legal: set[str], prior: dict[str, float]) -> tuple[str, dict[str, Any]] | None:
@@ -245,6 +309,8 @@ class ChronosLearner:
         did = f"{lv.episode_id}:{turn}:{HEAD}"
         self.c["decisions"] += 1
         with self.lock:
+            if lv.last_pick is not None:
+                return lv.last_pick
             res = self._call({"op": "decide", "name": f"chronos.{HEAD}", "episode_id": lv.episode_id, "decision_id": did, "sequence": lv.decisions, "features": x,
                               "action_mask": [s in legal for s in STYLES], "prior_logits": [float(prior[s]) for s in STYLES]})
             if res.get("status") != "ok":
@@ -255,7 +321,8 @@ class ChronosLearner:
             lv.decisions += 1
             lv.ids.append(did)
             self.c["answered"] += 1
-            return STYLES[res["action"]], {"id": did, "p": res["probability"], "greedy": res["greedy"], "policy": res["policy"]["policy_id"], "mode": res["episode_mode"]}
+            lv.last_pick = STYLES[res["action"]], {"id": did, "p": res["probability"], "greedy": res["greedy"], "policy": res["policy"]["policy_id"], "mode": res["episode_mode"]}
+            return lv.last_pick
 
     def executed(self, lv: _Live, info: dict[str, Any], style: str) -> None:
         """The game played ``style`` instead of what the learner chose (a guardrail overrode it): that decision is not credited with what followed."""
@@ -271,18 +338,44 @@ class ChronosLearner:
         if not self.active():
             return {"status": "inactive", "reason": self.error or "learning off"}
         with self.lock:
-            prior = self.ledger.get(token)
+            try:
+                prior = self._receipt(token)
+            except Exception as exc:
+                self.last_error = f"episode receipt unavailable: {exc}"
+                return {"status": "error", "reason": self.last_error, "token": token}
             if prior is not None:
                 self.c["episodes_duplicate"] += 1
-                return {"status": "duplicate", "token": token, "update": prior.get("update")}
-            lv = self.live.pop(key, None)
+                return {"status": "duplicate", "token": token, "receipt": prior.get("status", "finished"), "update": prior.get("update")}
+            lv = self.live.get(key)
             if lv is None or not lv.started:
                 self.c["episodes_unknown"] += 1
                 return {"status": "ignored", "reason": "no live episode (never seen by this service run)", "token": token}
+            try:
+                if not self._claim(token):
+                    return {"status": "duplicate", "token": token}
+            except Exception as exc:
+                self.last_error = f"could not durably claim episode: {exc}"
+                return {"status": "error", "reason": self.last_error, "token": token}
+            self.live.pop(key, None)
             side = key[1]
             terminal = 0.0 if (winner is None or truncated) else (1.0 if winner == side else -1.0)
+            if lv.phi is not None and self.shaping:
+                # Episodic potential must end at zero, including losses and draws. Without this
+                # correction a favourable final position adds an outcome-dependent extra reward.
+                for did in lv.ids:
+                    correction = self._call({"op": "feedback", "name": f"chronos.{HEAD}", "episode_id": lv.episode_id,
+                                             "decision_id": did, "reward": -self.shaping * lv.phi})
+                    if correction.get("status") == "ok":
+                        self.c["feedback"] += 1
+                    else:
+                        self.last_error = f"terminal shaping failed: {correction.get('code')}: {correction.get('message')}"
+                        self._call({"op": "abort_episode", "name": f"chronos.{HEAD}", "episode_id": lv.episode_id, "reason": "terminal_feedback_failure"})
+                        return {"status": "error", "reason": self.last_error, "token": token}
             before = self.services[f"chronos.{HEAD}"].policy.parameter_hash
             res = self._call({"op": "end_episode", "name": f"chronos.{HEAD}", "episode_id": lv.episode_id, "terminal_reward": terminal, "terminated": not truncated, "truncated": truncated})
+            if res.get("status") != "ok":
+                self.last_error = f"end_episode failed after claim: {res.get('code')}: {res.get('message')}"
+                return {"status": "error", "reason": self.last_error, "token": token}
             upd = res.get("update") or {}
             out = {"status": "finished", "token": token, "terminal_reward": terminal, "decisions": lv.decisions, "truncated": truncated,
                    "head": {"status": res.get("status"), "code": res.get("code"), "updated": upd.get("updated"), "skip": upd.get("skip_reason"), "transitions": upd.get("transitions"),
@@ -291,8 +384,17 @@ class ChronosLearner:
                             "param_hash_after": upd.get("parameter_hash_after") or self.services[f"chronos.{HEAD}"].policy.parameter_hash}}
             self.c["updates_applied" if upd.get("updated") else "updates_skipped"] += 1
             self.c["episodes_finished"] += 1
-            self._write_ledger({"token": token, "at": time.time(), "mode": self.mode, "winner": winner, "terminal": terminal, "truncated": truncated, "decisions": lv.decisions,
+            self._write_ledger({"token": token, "schema": schema_fingerprint(), "rules": RULES_VERSION, "at": time.time(), "mode": self.mode, "winner": winner, "terminal": terminal, "truncated": truncated, "decisions": lv.decisions,
                                 "head": out["head"]})
+            db = self._receipt_db()
+            if db is not None:
+                try:
+                    db.execute("UPDATE receipts SET doc = ? WHERE schema = ? AND token = ?", (json.dumps(out), schema_fingerprint(), token))
+                except Exception as exc:
+                    self.last_error = f"reward applied but final receipt update failed: {exc}"
+                    out["persistenceWarning"] = self.last_error
+                finally:
+                    self.close()
             return out
 
     def flush(self) -> dict[str, Any]:
@@ -301,8 +403,26 @@ class ChronosLearner:
             return {}
         with self.lock:
             res = self._call({"op": "flush", "name": f"chronos.{HEAD}"})
-            self._call({"op": "checkpoint", "name": f"chronos.{HEAD}", "reason": "flush"})
-            return {"updated": (res.get("update") or {}).get("updated")}
+            checkpoint = self._call({"op": "checkpoint", "name": f"chronos.{HEAD}", "reason": "flush"}) if self.state_dir else {"status": "disabled"}
+            if checkpoint.get("status") not in ("ok", "disabled"):
+                self.last_error = f"checkpoint failed: {checkpoint.get('code')}: {checkpoint.get('message')}"
+            return {"updated": (res.get("update") or {}).get("updated"), "checkpoint": checkpoint.get("status")}
+
+    def restore(self, version: str, *, checkpoint: bool = False) -> dict[str, Any]:
+        """Explicit, integrity-checked selection/rollback using SLAI's checkpoint manager."""
+        if not self.active() or self.state_dir is None:
+            return {"status": "error", "message": "a durable active learner is required"}
+        with self.lock:
+            if self.live:
+                return {"status": "rejected", "message": "cannot restore during a live episode"}
+            if self.services[f"chronos.{HEAD}"].store.pending_count():
+                return {"status": "rejected", "message": "flush pending episodes before restoring a different policy"}
+            if checkpoint and self.mode != "train":
+                return {"status": "rejected", "message": "saving a rollback requires train mode"}
+            restored = self._call({"op": "restore", "name": f"chronos.{HEAD}", "version": version})
+            if restored.get("status") == "ok" and checkpoint:
+                return self._call({"op": "checkpoint", "name": f"chronos.{HEAD}", "reason": f"rollback to {version}", "force": True})
+            return restored
 
     # ------------------------------------------------------------------------------------------------------------------ reporting
     def status(self) -> dict[str, Any]:
@@ -318,7 +438,7 @@ class ChronosLearner:
                     "lastUpdate": {k: lu.get(k) for k in ("updated", "skip_reason", "grad_norm", "param_delta_norm", "credited_transitions", "mean_return")},
                     "counters": s["counters"], "lastError": s["last_error"]}
             c = self.c
-            return {"mode": self.mode, "available": True, "schema": LEARNING_SCHEMA, "stateDir": self.state_dir, "live": len(self.live), "ledger": len(self.ledger), "head": head,
+            return {"mode": self.mode, "available": True, "schema": LEARNING_SCHEMA, "fingerprint": schema_fingerprint(), "stateDir": self.state_dir, "live": len(self.live), "ledger": len(self.ledger), "head": head,
                     "counters": dict(c), "lastError": self.last_error,
                     # what each stage of the pipeline actually did, as separate facts (an acknowledgment is not an optimiser step)
                     "pipeline": {"decisionsRecorded": c["answered"], "rewardEventsRecorded": c["feedback"], "episodesFinished": c["episodes_finished"], "optimizerSteps": c["updates_applied"],

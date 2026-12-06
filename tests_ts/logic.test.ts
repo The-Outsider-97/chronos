@@ -7,12 +7,21 @@ import type { TurnRecord } from "../src/client/types.js";
 const names = (size: number, kind: "scout" | "warden" | "strategos", row: number, col: number): string[] => reachOf(size, kind, row * size + col).map((r) => tileName(size, r.to)).sort();
 
 describe("reach", () => {
-  it("a Scout or Strategos moves 1-2 straight or 1 diagonal; a Warden 1 straight", () => {
+  it("a Strategos moves 1 adjacent tile; Scouts and Wardens keep their geometry", () => {
     assert.deepEqual(names(9, "scout", 4, 4), ["C5", "D4", "D5", "D6", "E3", "E4", "E6", "E7", "F4", "F5", "F6", "G5"].sort());
     assert.deepEqual(names(9, "warden", 2, 2), ["B3", "C2", "C4", "D3"]);
+    assert.deepEqual(names(9, "strategos", 4, 4), ["D4", "D5", "D6", "E4", "E6", "F4", "F5", "F6"]);
   });
   it("respects the edges", () => {
     assert.deepEqual(names(9, "scout", 0, 0), ["A2", "A3", "B1", "B2", "C1"]);
+  });
+  it("matches the authoritative Python geometry for every tile and piece on every board", () => {
+    const data = JSON.parse(readFileSync(new URL("./fixtures/reach.json", import.meta.url), "utf8")) as Array<[number, number, number, Array<[number, number]>]>;
+    const kinds = ["scout", "warden", "strategos"] as const;
+    for (const [size, kind, from, expected] of data) {
+      const actual = reachOf(size, kinds[kind]!, from).map((r) => [r.to, r.across ?? -1]).sort((a, b) => a[0]! - b[0]!);
+      assert.deepEqual(actual, expected, `${size}: ${kind} from ${from}`);
+    }
   });
   it("a two-tile move crosses the tile between", () => {
     const two = reachOf(9, "scout", 4 * 9 + 4).filter((r) => r.across !== null);
@@ -85,7 +94,7 @@ describe("replaying a turn", () => {
 });
 
 describe("turns recorded by the real rules engine", () => {
-  const games = JSON.parse(readFileSync(new URL("./fixtures/games.json", import.meta.url), "utf8")) as Array<{ size: number; history: TurnRecord[] }>;
+  const games = JSON.parse(readFileSync(new URL("./fixtures/games-v2.json", import.meta.url), "utf8")) as Array<{ size: number; history: TurnRecord[] }>;
   it("replay to exactly the positions the engine reports", () => {
     let turns = 0;
     for (const g of games) for (const rec of g.history) {
@@ -101,6 +110,13 @@ describe("turns recorded by the real rules engine", () => {
     for (const g of games) for (const rec of g.history) for (const slot of rec.slots) for (const m of slot.moves) {
       if (m.from === null) continue;
       assert.ok(reachOf(g.size, kinds(m.piece), m.from).some((r) => r.to === m.to), `${m.piece} ${m.from}->${m.to}`);
+    }
+  });
+  it("legacy records still replay without applying current movement rules to past moves", () => {
+    const legacy = JSON.parse(readFileSync(new URL("./fixtures/games.json", import.meta.url), "utf8")) as Array<{ history: TurnRecord[] }>;
+    for (const game of legacy) for (const record of game.history) {
+      const frames = replay(record);
+      if (record.note !== "resigned") assert.deepEqual(frames[frames.length - 1], record.after);
     }
   });
 });

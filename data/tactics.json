@@ -103,7 +103,8 @@
    "id": "probe-when-level-endgame",
    "when": [
     "level_core",
-    "endgame"
+    "endgame",
+    "normal_scoring"
    ],
    "favors": {
     "probe": 0.8,
@@ -144,7 +145,14 @@
     "core_rush": 0.8,
     "contest": 0.6
    },
-   "note": "Both Strategoi are gone: only five core points (or a wipe-out) can win now.",
+   "note": "Both Strategoi are gone: pursue core points. If either side cannot reach the target, the first point lead wins; annihilation and turn limits still apply.",
+   "validated": true
+  },
+  {
+   "id": "first-lead-endgame",
+   "when": ["first_lead_wins", "level_core"],
+   "favors": {"core_rush": 1.4, "contest": 0.3},
+   "note": "Five is unattainable for at least one side. Score a lead in the earliest safe slot; equal points keep play going.",
    "validated": true
   },
   {

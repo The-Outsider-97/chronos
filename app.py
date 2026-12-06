@@ -118,7 +118,10 @@ class ChronosApp:
     def get(self, match_id: str) -> Match:
         m = self.matches.get(match_id)
         if m is None:
-            m = self.store.load_match(match_id)
+            try:
+                m = self.store.load_match(match_id)
+            except R.RuleError as exc:
+                raise rule_error(exc) from exc
             if m is None:
                 raise NotFound("That game does not exist.", hint="Start a new game.")
             self._remember(m)
@@ -271,10 +274,12 @@ class ChronosApp:
             if m.phase != PLANNING or m.kind(side) != "player":
                 raise Conflict("Advice is for a person's seat while a turn is being planned.")
             saved, self.brain.learner = self.brain.learner, ChronosLearner("off", None)
+            rng_state = self.brain.rng.getstate()
             try:
                 plan, explanation = self.brain.decide_plan(m, side)
             finally:
                 self.brain.learner = saved
+                self.brain.rng.setstate(rng_state)
             return {"plan": R.plan_view(m.rules.size, plan), "explanation": explanation}
 
     def remove(self, match_id: str) -> None:
@@ -305,7 +310,7 @@ class ChronosApp:
         cur = self.current_match()
         return {"app": {"name": TITLE, "version": __version__, "slai": slai.status(self.root)}, "prefs": p, "recovered": self.prefs.recovered, "restored": self.restored,
                 "modes": [{"key": k, "label": MODE_LABELS[k]} for k in MODES], "npcLevels": public_levels(), "sizes": list(R.SIZES), "styles": [{"key": k, "label": v} for k, v in STYLE_LABELS.items()],
-                "rules": {"movesPerTurn": self.settings.moves_per_turn, "winPoints": self.settings.win_points, "maxTurns": self.settings.max_turns, "values": list(R.VALUE),
+                  "rules": {"version": R.RULES_VERSION, "movesPerTurn": self.settings.moves_per_turn, "winPoints": self.settings.win_points, "maxTurns": self.settings.max_turns, "values": list(R.VALUE),
                           "kinds": list(R.KIND_NAMES), "lineup": [R.KIND_NAMES[k] for k in R.LINEUP]},
                 "slai": {"available": self.brain is not None, "learning": self.learner.status(), "agents": self.bridge.status() if self.brain is not None else None},
                 "current": None if cur is None else cur.summary(), "storage": {"dataDir": str(self.settings.data_dir)}, "limits": {"maxAutoTurns": self.settings.max_auto_turns},
@@ -320,6 +325,7 @@ class ChronosApp:
                 self.learner.flush()
             self.bridge.close()
         finally:
+            self.learner.close()
             self.store.close()
 
 
