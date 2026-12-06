@@ -158,7 +158,8 @@ class Opponents(unittest.TestCase):
         for _ in range(12):
             model.observe(st, 1, plan)
         self.assertEqual(model.top_style(), "core_rush")
-        self.assertGreater(model.confidence(), 0.5)
+        self.assertGreater(model.confidence(), 0.25)
+        self.assertLess(model.confidence(), model.turns / (model.turns + 8.0))
         self.assertGreater(model.pred_hits, 5)                                                   # after a few turns it forecasts the style correctly
         again = OpponentModel("player", json.loads(json.dumps(model.to_json())))
         self.assertEqual(again.top_style(), "core_rush")
@@ -384,7 +385,7 @@ class WholeGame(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             brain, _ = make_brain(Path(d))
             m = Match("p", "player-slai", Rules(), seats_for("player-slai"))
-            m.submit_plan(0, [(R.piece_from_id("A5"), T(2, 4))])
+            m.submit_plan(0, [(R.piece_from_id("A5"), T(1, 4))])
             seen = []
             real = m.plans
             class Spy(list):

@@ -8,7 +8,7 @@ export const KIND_LABEL: Record<Kind, string> = { scout: "Scout", warden: "Warde
 export const KIND_SYMBOL: Record<Kind, string> = { scout: "S", warden: "W", strategos: "C" };
 export const KIND_VALUE: Record<Kind, number> = { scout: 1, warden: 2, strategos: 3 };
 export const KIND_REACH: Record<Kind, string> = {
-  scout: "Moves up to 2 tiles in a straight line, or 1 diagonally.", warden: "Moves 1 tile, straight.", strategos: "Moves up to 2 tiles in a straight line, or 1 diagonally. Lose it and you lose the game.",
+  scout: "Moves up to 2 tiles in a straight line, or 1 diagonally.", warden: "Moves 1 tile, straight.", strategos: "Moves exactly 1 adjacent tile in any of 8 directions. Lose it and you lose the game.",
 };
 
 export interface Tile { row: number; col: number }
@@ -30,7 +30,7 @@ export function reachOf(size: number, kind: Kind, from: number): Reach[] {
   for (const [dr, dc] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
     if (!inside(size, row + dr, col + dc)) continue;
     out.push({ to: indexOf(size, row + dr, col + dc), across: null });
-    if (kind !== "warden" && inside(size, row + 2 * dr, col + 2 * dc)) out.push({ to: indexOf(size, row + 2 * dr, col + 2 * dc), across: indexOf(size, row + dr, col + dc) });
+    if (kind === "scout" && inside(size, row + 2 * dr, col + 2 * dc)) out.push({ to: indexOf(size, row + 2 * dr, col + 2 * dc), across: indexOf(size, row + dr, col + dc) });
   }
   if (kind !== "warden") for (const [dr, dc] of [[1, 1], [1, -1], [-1, 1], [-1, -1]] as const) if (inside(size, row + dr, col + dc)) out.push({ to: indexOf(size, row + dr, col + dc), across: null });
   return out;
@@ -126,6 +126,7 @@ export function describeMove(size: number, m: { side: Side; piece: string; to: n
 }
 
 export const REASON_TEXT: Record<string, string> = {
+  insufficient_scoring_potential: "the scoring target became unattainable for at least one side: the first core-point lead won",
   strategos: "the Strategos was eliminated", core: "held the core with five or more points", tiebreak_centre: "both reached five points: the centre decided",
   tiebreak_fewest: "both reached five points: fewer pieces used decided", sudden_death: "Sudden Death", turn_limit: "turn limit, decided on core points, centre, then material",
   resigned: "the other side resigned", annihilation: "the other side has no pieces left", wipeout: "no pieces left on either side",

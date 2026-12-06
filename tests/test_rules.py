@@ -237,7 +237,7 @@ class Strategos(unittest.TestCase):
         s = empty()
         a, b = put(s, "A1", 3, 3), put(s, "B1", 8, 8)
         s.strategoi_gone = True
-        self.assertIsNone(R.check_end(s))
+        self.assertEqual(R.check_end(s).reason, "insufficient_scoring_potential")
 
     def test_wipeout_is_a_draw_and_one_sided_annihilation_a_win(self) -> None:
         s = empty()

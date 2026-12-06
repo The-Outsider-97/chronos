@@ -61,7 +61,11 @@ class Ctx:
         out = [0] * (self.size * self.size)
         st = self.state
         for p in pieces:
-            for d, _ in R.reach(self.size, kind_of(p), st.pos[p]):
+            for d, mid in R.reach(self.size, kind_of(p), st.pos[p]):
+                if mid >= 0 and st.cell[mid] >= 0 and owner_of(st.cell[mid]) != owner_of(p):
+                    continue
+                if st.cell[d] >= 0 and owner_of(st.cell[d]) == owner_of(p):
+                    continue
                 out[d] += 1
         return out
 
@@ -151,7 +155,9 @@ def classify_plan(state: State, side: int, plan: Sequence[Move]) -> str:
             else:
                 match += 0.25 * (p in pieces) + 0.25 * (d in tiles)
         liked = sum(score_move(ctx, style, p, d) for p, d in plan) / len(plan)
-        value = match + 0.01 * liked
+        # Identical reference plans carry no evidence of a different intent. A raw weight
+        # scale must not turn a core rush into a hunt when both prescribe the same opening.
+        value = match if match == len(plan) else match + 0.01 * liked
         if value > best:
             best, best_style = value, style
     return best_style
@@ -195,9 +201,19 @@ def build_plan(ctx: Ctx, style: str, rng: random.Random, *, noise: float | None 
                     taken.add(dd)
                     used.add(p)
                     break
-    # slot order: a move that leaves a tile another move wants goes first; the Strategos goes last; otherwise strongest first
+    if len(chosen) < low:
+        # Distinct destinations are a preference, not a legality condition. A crowded board
+        # may force a cancelled move; omitting that piece would violate mandatory movement.
+        for p in ctx.alive:
+            if p not in used and len(chosen) < low and options.get(p):
+                sc, dd = options[p][0]
+                chosen.append((sc, p, dd))
+                used.add(p)
+    # Escape an exposed Strategos before a later-slot attack can make the escape void.
     wanted = {d for _, _, d in chosen}
-    chosen.sort(key=lambda t: (0 if state.pos[t[1]] in wanted else 1, 1 if kind_of(t[1]) == STRATEGOS else 0, -t[0]))
+    threatened = ctx.own_strategos >= 0 and ctx.foe_attack[ctx.own_strategos] > 0
+    chosen.sort(key=lambda t: (0 if threatened and kind_of(t[1]) == STRATEGOS else 1,
+                               0 if state.pos[t[1]] in wanted else 1, 1 if kind_of(t[1]) == STRATEGOS else 0, -t[0]))
     return [(p, d) for _, p, d in chosen]
 
 
@@ -212,7 +228,8 @@ def random_plan(state: State, side: int, rng: random.Random, moves: int | None =
     for p in pieces:
         if len(plan) >= n:
             break
-        opts = [d for d in R.legal_destinations(state, p) if d not in taken]
+        destinations = R.legal_destinations(state, p)
+        opts = [d for d in destinations if d not in taken] or destinations
         if opts:
             d = rng.choice(opts)
             plan.append((p, d))
@@ -229,7 +246,9 @@ def exposure(state: State, side: int, ctx_attack: list[int] | None = None) -> in
     size = state.rules.size
     n = 0
     for p in state.alive(1 - side):
-        for d, _ in R.reach(size, kind_of(p), state.pos[p]):
+        for d, mid in R.reach(size, kind_of(p), state.pos[p]):
+            if mid >= 0 and state.cell[mid] >= 0 and owner_of(state.cell[mid]) == side:
+                continue
             if d == t:
                 n += 1
                 break
@@ -295,12 +314,14 @@ def situation(state: State, side: int) -> dict[str, Any]:
     c = state.core_pieces()
     man = manhattan_table(rules.size)[rules.mid * rules.size + rules.mid]
     own, foes = state.alive(side), state.alive(foe)
+    potential = R.scoring_potential(state)
     return {"turn": state.turn, "size": rules.size, "own_n": len(own), "foe_n": len(foes), "own_material": state.material(side), "foe_material": state.material(foe),
             "own_points": p[side], "foe_points": p[foe], "own_core": c[side], "foe_core": c[foe], "holder": state.centre_holder(), "side": side,
             "own_exposure": exposure(state, side), "foe_exposure": exposure(state, foe), "own_strategos": state.strategos_alive(side),
             "foe_strategos": state.strategos_alive(foe), "own_progress": (sum(man[state.pos[q]] for q in own) / max(1, len(own))),
             "foe_progress": (sum(man[state.pos[q]] for q in foes) / max(1, len(foes))), "sudden_death": state.sudden_death, "gone": state.strategoi_gone,
-            "win": rules.win_points, "max_turns": rules.max_turns}
+            "win": rules.win_points, "max_turns": rules.max_turns, "own_potential": potential[side], "foe_potential": potential[foe],
+            "alternative_victory": R.alternative_victory_active(state)}
 
 
 def situation_tags(sit: dict[str, Any]) -> set[str]:
@@ -308,6 +329,11 @@ def situation_tags(sit: dict[str, Any]) -> set[str]:
     tags: set[str] = set()
     t = sit["turn"]
     tags.add("opening" if t <= 3 else "midgame" if t <= 12 else "endgame")
+    if sit.get("alternative_victory"):
+        tags.add("first_lead_wins")
+        tags.add("endgame")
+    else:
+        tags.add("normal_scoring")
     if sit["own_points"] > sit["foe_points"]:
         tags.add("ahead_core")
     elif sit["own_points"] < sit["foe_points"]:

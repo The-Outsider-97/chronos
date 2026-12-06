@@ -3,7 +3,7 @@ export const KIND_LABEL = { scout: "Scout", warden: "Warden", strategos: "Strate
 export const KIND_SYMBOL = { scout: "S", warden: "W", strategos: "C" };
 export const KIND_VALUE = { scout: 1, warden: 2, strategos: 3 };
 export const KIND_REACH = {
-    scout: "Moves up to 2 tiles in a straight line, or 1 diagonally.", warden: "Moves 1 tile, straight.", strategos: "Moves up to 2 tiles in a straight line, or 1 diagonally. Lose it and you lose the game.",
+    scout: "Moves up to 2 tiles in a straight line, or 1 diagonally.", warden: "Moves 1 tile, straight.", strategos: "Moves exactly 1 adjacent tile in any of 8 directions. Lose it and you lose the game.",
 };
 /** Whether the board is turned half a turn so that the person's own pieces are at the bottom (near edge). Player 1 starts on row 0, the top of the unturned board,
  *  so a person playing Player 1 sees it turned; Player 2, and anyone watching, sees it as drawn in the rulebook (Player 1 on top). */
@@ -22,7 +22,7 @@ export function reachOf(size, kind, from) {
         if (!inside(size, row + dr, col + dc))
             continue;
         out.push({ to: indexOf(size, row + dr, col + dc), across: null });
-        if (kind !== "warden" && inside(size, row + 2 * dr, col + 2 * dc))
+        if (kind === "scout" && inside(size, row + 2 * dr, col + 2 * dc))
             out.push({ to: indexOf(size, row + 2 * dr, col + 2 * dc), across: indexOf(size, row + dr, col + dc) });
     }
     if (kind !== "warden")
@@ -129,6 +129,7 @@ export function describeMove(size, m) {
     return `${SIDE_NAME[m.side]} ${m.piece} ${OUTCOME_TEXT[m.outcome] ?? m.outcome} ${tileName(size, m.to)}`;
 }
 export const REASON_TEXT = {
+    insufficient_scoring_potential: "the scoring target became unattainable for at least one side: the first core-point lead won",
     strategos: "the Strategos was eliminated", core: "held the core with five or more points", tiebreak_centre: "both reached five points: the centre decided",
     tiebreak_fewest: "both reached five points: fewer pieces used decided", sudden_death: "Sudden Death", turn_limit: "turn limit, decided on core points, centre, then material",
     resigned: "the other side resigned", annihilation: "the other side has no pieces left", wipeout: "no pieces left on either side",

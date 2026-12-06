@@ -63,6 +63,17 @@ export function logLines(app: App): string[] {
 export function renderControls(app: App, root: HTMLElement): void {
   const m = app.match;
   const blocks: HTMLElement[] = [];
+  const endgame = app.playback ? (app.playback.frame === 0
+    ? { alternativeVictory: app.playback.record.alternativeVictoryBefore, scoringPotential: app.playback.record.scoringPotentialBefore }
+    : app.playback.record.slots[app.playback.frame - 1]) : (app.reviewing !== null ? app.history[app.reviewing] : m?.board);
+  if (endgame?.alternativeVictory) {
+    const potential = endgame.scoringPotential;
+    blocks.push(h("section", { class: "card flat", attrs: { role: "status" } },
+      h("h3", { text: "First core-point lead wins" }), h("p", { class: "small", text:
+        `At least one side cannot reach ${m?.rules.winPoints ?? 5} points with its remaining material.` +
+        (potential ? ` Maximum scoring potential: P1 ${potential[0]}, P2 ${potential[1]}.` : "") +
+        " Equal core points keep the game going. Strategos elimination still takes precedence." })));
+  }
   const seats = m ? h("div", { class: "seats" },
     h("span", { class: "p0", text: `P1 · ${seatText(m.seats[0].kind, m.seats[0].level)}` }), h("span", { class: "p1", text: `P2 · ${seatText(m.seats[1].kind, m.seats[1].level)}` })) : null;
   blocks.push(h("section", { class: "card flat" },

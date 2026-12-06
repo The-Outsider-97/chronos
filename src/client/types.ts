@@ -14,16 +14,19 @@ export interface Required { min: number; max: number }
 export interface BoardView {
   size: number; turn: number; suddenDeath: boolean; strategoiGone: boolean;
   points: [number, number]; pieces: Piece[]; centreHolder: Side | null;
+  scoringPotential?: [number, number]; alternativeVictory?: boolean;
 }
 export interface Outcome { kind: "win" | "draw" | "mutual"; winner: Side | null; reason: string; detail: string }
 
 /** A move as the server records it in a turn (``from`` is null for a move voided because the piece was already gone). */
 export interface MoveRecord { side: Side; piece: string; from: number | null; to: number; outcome: string; eliminated: string[] }
-export interface SlotRecord { slot: number; moves: MoveRecord[]; eliminated: string[]; points: [number, number] }
+export interface SlotRecord { slot: number; moves: MoveRecord[]; eliminated: string[]; points: [number, number]; scoringPotential?: [number, number]; alternativeVictory?: boolean }
 export interface PlanMove { piece: string; to: [number, number] }
 export interface TurnRecord {
   turn: number; suddenDeath: boolean; before: number[]; plans: [PlanMove[], PlanMove[]]; slots: SlotRecord[];
   choices: [string, string] | null; outcome: Outcome | null; after: number[]; points: [number, number]; note?: string;
+  scoringPotential?: [number, number]; alternativeVictory?: boolean; rulesVersion?: string;
+  scoringPotentialBefore?: [number, number]; alternativeVictoryBefore?: boolean;
 }
 
 export interface Stats { [key: string]: number }

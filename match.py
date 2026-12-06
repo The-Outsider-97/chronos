@@ -55,6 +55,7 @@ class Match:
     created: float = field(default_factory=time.time)
     decisions: list[dict[str, Any]] = field(default_factory=list)      # what the AI seats decided and why, per turn (public only after the turn is resolved)
     _paused: dict[str, Any] | None = None
+    rules_version: str = R.RULES_VERSION
 
     def __post_init__(self) -> None:
         self.state = State.initial(self.rules)
@@ -96,7 +97,8 @@ class Match:
         if not self.ready():
             raise R.RuleError("not_ready", "Both sides must plan before the turn is resolved.")
         plans = [list(self.plans[0] or []), list(self.plans[1] or [])]
-        record: dict[str, Any] = {"turn": self.state.turn, "suddenDeath": self.state.sudden_death, "before": list(self.state.pos),
+        record: dict[str, Any] = {"turn": self.state.turn, "suddenDeath": self.state.sudden_death, "strategoiGoneBefore": self.state.strategoi_gone, "before": list(self.state.pos),
+                                  "scoringPotentialBefore": list(R.scoring_potential(self.state)), "alternativeVictoryBefore": R.alternative_victory_active(self.state),
                                   "plans": [R.plan_view(self.rules.size, p) for p in plans], "slots": [], "choices": None, "outcome": None,
                                   "after": None, "points": None}
         self.plans = [None, None]
@@ -117,13 +119,8 @@ class Match:
             self._snapshot(record)
             return record
         if end is not None and end.kind == "sudden_death":
-            self.state.sudden_death = True
             record["note"] = end.detail
-            end = None                                                          # the rest of this turn is not played: one full Sudden Death turn follows
-        elif end is None and self.state.sudden_death and record.get("suddenDeath"):
-            end = R.settle_sudden_death(self.state)
-        elif end is None and self.state.turn >= self.rules.max_turns:
-            end = R.adjudicate_turn_limit(self.state)
+        end = R.finish_turn_outcome(self.state, end, was_sudden_death=bool(record.get("suddenDeath")))
         self._paused = None
         record["outcome"] = end.view() if end is not None else None
         self._snapshot(record)
@@ -137,6 +134,9 @@ class Match:
     def _snapshot(self, record: dict[str, Any]) -> None:
         record["after"] = list(self.state.pos)
         record["points"] = list(self.state.core_points())
+        record["scoringPotential"] = list(R.scoring_potential(self.state))
+        record["alternativeVictory"] = R.alternative_victory_active(self.state)
+        record["rulesVersion"] = self.rules_version
 
     # ------------------------------------------------------------------------------------------------------------------ the secret choice
     def submit_choice(self, side: int, choice: str) -> dict[str, Any] | None:
@@ -186,7 +186,8 @@ class Match:
     def board(self) -> dict[str, Any]:
         s = self.state
         return {"size": self.rules.size, "turn": s.turn, "suddenDeath": s.sudden_death, "strategoiGone": s.strategoi_gone, "points": self.points(),
-                "pieces": R.tiles_view(s), "centreHolder": s.centre_holder()}
+                "pieces": R.tiles_view(s), "centreHolder": s.centre_holder(),
+                "scoringPotential": list(R.scoring_potential(s)), "alternativeVictory": self.rules_version == R.RULES_VERSION and R.alternative_victory_active(s)}
 
     def required(self, side: int) -> dict[str, int]:
         low, high = R.required_moves(self.state, side)
@@ -195,7 +196,8 @@ class Match:
     def view(self, viewer: int | None = None, *, history_from: int = 0) -> dict[str, Any]:
         """What a client may see. Plans in progress are never included: a side's plan becomes public only inside the record of the resolved turn."""
         return {"id": self.id, "mode": self.mode, "modeLabel": MODE_LABELS[self.mode], "seats": self.seats, "seed": self.seed, "phase": self.phase,
-                "rules": {"size": self.rules.size, "movesPerTurn": self.rules.moves_per_turn, "winPoints": self.rules.win_points, "maxTurns": self.rules.max_turns},
+                "rules": {"size": self.rules.size, "movesPerTurn": self.rules.moves_per_turn, "winPoints": self.rules.win_points, "maxTurns": self.rules.max_turns,
+                          "version": self.rules_version},
                 "board": self.board(), "planned": [p is not None for p in self.plans], "needsChoice": [self.needs_choice(0), self.needs_choice(1)],
                 "required": [self.required(0), self.required(1)], "outcome": self.outcome.view() if self.outcome else None,
                 "history": self.history[history_from:], "historyFrom": history_from, "turns": len(self.history), "viewer": viewer}
@@ -208,7 +210,7 @@ class Match:
 
     # ------------------------------------------------------------------------------------------------------------------ persistence
     def to_json(self) -> dict[str, Any]:
-        return {"id": self.id, "mode": self.mode, "rules": {"size": self.rules.size, "moves": self.rules.moves_per_turn, "win": self.rules.win_points,
+        return {"id": self.id, "mode": self.mode, "rulesVersion": self.rules_version, "rules": {"size": self.rules.size, "moves": self.rules.moves_per_turn, "win": self.rules.win_points,
                                                              "max": self.rules.max_turns}, "seats": self.seats, "seed": self.seed, "phase": self.phase,
                 "pos": self.state.pos, "turn": self.state.turn, "gone": self.state.strategoi_gone, "sd": self.state.sudden_death,
                 "choices": self.choices, "history": self.history, "outcome": self.outcome.view() if self.outcome else None, "created": self.created,
@@ -217,11 +219,15 @@ class Match:
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> "Match":
+        version = data.get("rulesVersion", "chronos.rules.v1")
+        if version != R.RULES_VERSION and data["phase"] != OVER:
+            raise R.RuleError("rules_version", "This unfinished game uses older Chronos rules. Start a new game; completed games remain available for replay.")
         r = data["rules"]
         m = cls(data["id"], data["mode"], Rules(r["size"], r["moves"], r["win"], r["max"]), data["seats"], data.get("seed", 0))
         m.state = State(m.rules, data["pos"], data["turn"], data["gone"], data["sd"])
         m.phase, m.choices, m.history, m.created = data["phase"], list(data["choices"]), list(data["history"]), data.get("created", time.time())
         m.decisions = list(data.get("decisions", []))
+        m.rules_version = version
         if data.get("outcome"):
             o = data["outcome"]
             m.outcome = Outcome(o["kind"], o["winner"], o["reason"], o.get("detail", ""))
