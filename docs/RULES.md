@@ -12,11 +12,10 @@ The source is the printed *R3D Chronos* sheet. Where the sheet is silent, contra
   On the larger boards the extra home-row tiles are left empty, so the Strategos and Wardens stay in the middle.
 * **Value.** Strategos 3, Warden 2, Scout 1. A piece on the core scores its value; on the centre, double. The sheet's examples (a Strategos on the centre is 6,
   a Strategos and a Warden on the core 5, a Warden on the centre and one on the core 6, a Strategos and two Scouts 5, two Wardens and a Scout 5) are a test.
-* **Moving.** A Strategos moves exactly one adjacent tile, straight or diagonally (eight directions). It cannot jump or move two tiles.
-  A Scout moves up to two tiles straight, or one tile diagonally. A Warden moves one tile straight.
-* **A turn.** Both sides write a plan in secret: **1 to 5 moves, never the same piece twice**. With fewer than five pieces left, **every remaining piece must move**.
+* **Moving.** A Strategos or Scout moves up to two tiles straight, or one tile diagonally. A Warden moves one tile straight.
+* **A turn.** Both sides write a plan in secret: **1 to 5 moves (`moves_per_turn`, 1 to 9), never the same piece twice**. With fewer than five pieces left, **every remaining piece must move**.
   Plans are then played **slot by slot**: slot *k* reveals and resolves the *k*-th move of both plans at the same moment.
-* **Winning.** Eliminate the enemy Strategos, hold **5 or more core points**, or take the first core-point lead when either side cannot mathematically reach five.
+* **Winning.** Eliminate the enemy Strategos, or hold **5 or more core points** (the target is `win_points`, 5 by default; this page says 5 where the rules are the defaults).
 
 ## How a slot resolves
 
@@ -49,32 +48,7 @@ Checked **after every slot**, in this order:
    * the side **holding the centre** wins;
    * otherwise the side that got its points with **fewer pieces on the core** wins (a Strategos and a Warden beat five Scouts);
    * otherwise **Sudden Death**: the rest of the turn is not played, one more full turn is, and whoever has more core points after it wins (level is a draw).
-5. **Insufficient scoring potential.** If neither side has reached five and at least one side's maximum remaining scoring potential is below five, the side currently
-   leading on core points wins immediately. A tie continues until the first lead; having more material alone does not win under this rule.
-6. **Turn limit** (added, see below). An already-entered Sudden Death round keeps its full-turn settlement; the alternative condition does not interrupt it.
-
-### Maximum remaining scoring potential
-
-`rules.maximum_core_points` assigns the highest surviving piece values to the highest available scoring multipliers, ignoring access, enemies and current occupancy.
-This is an optimistic upper bound: if even this value is below the target, reaching the target is impossible. A difficult route or an occupied core is not evidence
-of mathematical impossibility. For the present nine-piece army and nine core tiles, the bound is surviving material plus the highest surviving value.
-
-| Surviving material | Maximum | Five attainable in principle? |
-| --- | ---: | --- |
-| One Strategos | 6 | Yes |
-| Two Wardens | 6 | Yes |
-| One Warden | 4 | No |
-| One Warden and one Scout | 5 | Yes |
-
-The first-lead condition is checked after every simultaneous slot, after Strategos, mutual-choice, annihilation and normal core-win decisions. If both sides have
-equal core points, no winner is invented. Existing turn-limit adjudication still handles a standoff. API boards, slot records and turn records expose
-`scoringPotential` and `alternativeVictory`; wins use the stable reason `insufficient_scoring_potential` and include the scores and bounds in their detail text.
-
-### Rule compatibility
-
-New matches and saves carry `chronos.rules.v2`. Old completed records are replayed from their recorded slot outcomes, without revalidating historical moves against
-new geometry. Unversioned or older unfinished games cannot resume under changed rules and return `rules_version`; a new match is required. Old checkpoints and
-opponent models cannot silently enter the revised rule environment.
+5. **Turn limit** (added, see below).
 
 ### The secret choice after both Strategoi fall
 

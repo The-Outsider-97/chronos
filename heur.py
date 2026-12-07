@@ -132,10 +132,18 @@ def plan_stats(state: State, side: int, plan: Sequence[Move]) -> dict[str, float
     return {"moves": float(len(plan)), "core": core, "prog": prog / n, "hunt": hunt, "trade": trade, "strategos": float(strategos_moves), "onto_enemy": float(onto_enemy)}
 
 
+PROBE_FIT = 0.30         # below this share of its moves explained by the best style's own noise-free plan, a plan is read as ``probe`` (see ``classify_plan``)
+
+
 def classify_plan(state: State, side: int, plan: Sequence[Move]) -> str:
     """The style whose own noise-free plan this one most resembles (same piece to the same tile counts most, the same piece or the same tile a little); ties
     go to the style whose weights liked the moves best. That is how an opponent's revealed plan is read: comparing raw scores would favour whichever style has the
-    biggest weights, and in the opening several styles all just advance."""
+    biggest weights, and in the opening several styles all just advance.
+
+    ``probe`` is the *unexplained* category: a plan that no style's reference plan explains (the best one accounts for less than ``PROBE_FIT`` of its moves) is
+    read as ``probe``, as is an empty plan. It means "none of the known styles", not "this opponent meant to probe". Measured on synthetic plans
+    (``python -m applications.chronos.calibrate_classifier``, docs/CLASSIFIER_CALIBRATION.md): about 1% of plans built by the six styles fall below the threshold and
+    about 57% of uniformly random legal plans do; plans built by the ``probe`` style are mostly read as another style (about 7-8% come back as ``probe``)."""
     if not plan:
         return "probe"
     ctx = Ctx(state, side)
@@ -143,7 +151,7 @@ def classify_plan(state: State, side: int, plan: Sequence[Move]) -> str:
     pieces = {p for p, _ in plan}
     tiles = {d for _, d in plan}
     rng = random.Random(0)
-    best, best_style = -1e9, "probe"
+    best, best_style, best_fit = -1e9, "probe", 0.0
     for style in STYLES:
         if style == "probe":
             continue
@@ -158,9 +166,10 @@ def classify_plan(state: State, side: int, plan: Sequence[Move]) -> str:
         # Identical reference plans carry no evidence of a different intent. A raw weight
         # scale must not turn a core rush into a hunt when both prescribe the same opening.
         value = match if match == len(plan) else match + 0.01 * liked
+        best_fit = max(best_fit, match / len(plan))
         if value > best:
             best, best_style = value, style
-    return best_style
+    return "probe" if best_fit < PROBE_FIT else best_style
 
 
 def build_plan(ctx: Ctx, style: str, rng: random.Random, *, noise: float | None = None, moves: int | None = None) -> list[Move]:

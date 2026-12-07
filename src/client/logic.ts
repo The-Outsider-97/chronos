@@ -3,7 +3,15 @@
  *  and the server re-checks every plan. ``tests_ts/logic.test.ts`` replays turns recorded by the real engine to keep the two honest. */
 import type { Kind, MatchView, Piece, PlanMove, Required, Side, SlotRecord, TurnRecord } from "./types.js";
 
-export const SLOTS = 5;
+/** The game's own limits (``rules.py``): a plan has 1..PIECES_PER_SIDE moves and the default is five. The timeline shows exactly as many slots as the active rules allow. */
+export const MAX_SLOTS = 9;
+export const DEFAULT_SLOTS = 5;
+/** How many slots a turn has under ``rules``: its moves per turn as an integer in 1..MAX_SLOTS; anything unusable (missing, fractional, out of range) falls back to
+ *  the default so the timeline never renders zero, negative or absurd slot counts. */
+export function slotCount(rules: { movesPerTurn?: unknown } | null | undefined): number {
+  const n = rules?.movesPerTurn;
+  return typeof n === "number" && Number.isInteger(n) && n >= 1 && n <= MAX_SLOTS ? n : DEFAULT_SLOTS;
+}
 export const KIND_LABEL: Record<Kind, string> = { scout: "Scout", warden: "Warden", strategos: "Strategos" };
 export const KIND_SYMBOL: Record<Kind, string> = { scout: "S", warden: "W", strategos: "C" };
 export const KIND_VALUE: Record<Kind, number> = { scout: 1, warden: 2, strategos: 3 };
@@ -125,11 +133,18 @@ export function describeMove(size: number, m: { side: Side; piece: string; to: n
   return `${SIDE_NAME[m.side]} ${m.piece} ${OUTCOME_TEXT[m.outcome] ?? m.outcome} ${tileName(size, m.to)}`;
 }
 
-export const REASON_TEXT: Record<string, string> = {
-  insufficient_scoring_potential: "the scoring target became unattainable for at least one side: the first core-point lead won",
-  strategos: "the Strategos was eliminated", core: "held the core with five or more points", tiebreak_centre: "both reached five points: the centre decided",
-  tiebreak_fewest: "both reached five points: fewer pieces used decided", sudden_death: "Sudden Death", turn_limit: "turn limit, decided on core points, centre, then material",
-  resigned: "the other side resigned", annihilation: "the other side has no pieces left", wipeout: "no pieces left on either side",
-  mutual_stop: "both Strategoi fell and both chose to stop", mutual_concede: "both Strategoi fell and the other side stopped", mutual_strategos: "both Strategoi fell in the same slot",
+/** How a game ended, in words. ``winPoints`` is the active rules' core-point target; without it (a list of games of mixed rules) the wording stays generic rather
+ *  than naming a number that may not be true for that game. */
+const REASON_TEXT: Record<string, (target: string | null) => string> = {
+  insufficient_scoring_potential: () => "the scoring target became unattainable for at least one side: the first core-point lead won",
+  strategos: () => "the Strategos was eliminated", core: (t) => (t ? `held the core with ${t} or more points` : "held the core with at least the target number of points"),
+  tiebreak_centre: (t) => `both reached ${t ? `${t} points` : "the target"}: the centre decided`,
+  tiebreak_fewest: (t) => `both reached ${t ? `${t} points` : "the target"}: fewer pieces used decided`, sudden_death: () => "Sudden Death", turn_limit: () => "turn limit, decided on core points, centre, then material",
+  resigned: () => "the other side resigned", annihilation: () => "the other side has no pieces left", wipeout: () => "no pieces left on either side",
+  mutual_stop: () => "both Strategoi fell and both chose to stop", mutual_concede: () => "both Strategoi fell and the other side stopped", mutual_strategos: () => "both Strategoi fell in the same slot",
 };
-export const reasonText = (reason: string): string => REASON_TEXT[reason] ?? reason.replace(/_/g, " ");
+export function reasonText(reason: string, winPoints?: number | null): string {
+  const text = REASON_TEXT[reason];
+  if (!text) return reason.replace(/_/g, " ");
+  return text(typeof winPoints === "number" && Number.isFinite(winPoints) && winPoints >= 1 ? String(Math.floor(winPoints)) : null);
+}

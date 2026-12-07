@@ -42,8 +42,13 @@ export interface Explanation {
   learner?: { mode: string; used: boolean; probability?: number; greedy?: boolean; policy?: string };
   ms?: number; stages?: Record<string, string>; tags?: string[]; tactics?: Tactic[]; masked?: string[]; priors?: Record<string, number>;
   styleValues?: Record<string, number>; opponent?: OpponentView;
-  search?: { samples: number; simulations: number; candidates: number; securityLevel: number; lambda: number; probability: number; overridden: boolean; truncated: boolean };
-  plan?: { value: number; worstQuarter: number; strategosRisk: number; winChance: number; loseChance: number; moves: number };
+  search?: {
+    samples: number; simulations: number; candidates: number; securityLevel: number; lambda: number; probability: number; overridden: boolean; truncated: boolean;
+    /** Added with the search-coverage fields; absent from records written before them. ``columns`` is the number of opponent plans the matrix game was solved over. */
+    cacheHits?: number; evaluations?: number; exhaustiveOpponent?: boolean; columns?: number; stratifiedColumns?: number;
+    securityUpperBound?: number | null; primalDualGap?: number | null; finalWorstCase?: number | null; degenerate?: boolean;
+  };
+  plan?: { value: number; worstQuarter: number; strategosRisk: number; winChance: number; loseChance: number; moves: number; worstColumn?: number | null; sampledColumns?: number };
   risk?: string; alternatives?: StyleValue[];
 }
 /** What the server keeps about each computer decision once its turn has been played: ``slai`` carries the reasoning, ``npc`` the level, ``learning`` what the

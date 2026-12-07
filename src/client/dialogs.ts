@@ -81,11 +81,11 @@ export function gameOverDialog(app: App): void {
   openDialog<boolean>({
     title: headline, eyebrow: "Game over", size: "narrow", noCancel: true, cancelLabel: "Close",
     body: h("div", { css: { display: "grid", gap: ".7rem" } },
-      h("p", { text: `${o.detail || reasonText(o.reason)}` }),
+      h("p", { text: `${o.detail || reasonText(o.reason, m.rules.winPoints)}` }),
       h("div", { class: "result-grid" },
         h("span", { class: "muted", text: "Core points" }), h("b", { text: `P1 ${m.board.points[0]} · P2 ${m.board.points[1]}` }),
         h("span", { class: "muted", text: "Turns played" }), h("b", { text: String(m.turns) }),
-        h("span", { class: "muted", text: "Reason" }), h("b", { text: reasonText(o.reason) }),
+        h("span", { class: "muted", text: "Reason" }), h("b", { text: reasonText(o.reason, m.rules.winPoints) }),
         learning ? h("span", { class: "muted", text: "SLAI learned" }) : null,
         learning ? h("b", { text: trained ? "Its policy was updated from this game." : "This game is recorded; the policy waits for more games before it updates." }) : null)),
     actions: [

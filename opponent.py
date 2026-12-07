@@ -21,6 +21,69 @@ DECAY = 0.93                   # weight of a turn one turn later
 PRIOR = 0.5                    # pseudo-count per style before anything is seen
 CONFIDENCE_HALF = 8.0          # turns observed at which the model is trusted half-way
 MODEL_SCHEMA = "chronos.opponent.v2"
+MAX_OPENINGS = 64
+MAX_OPENING_COUNT = 20
+MAX_TILES = max(R.SIZES) ** 2
+
+
+class InvalidModel(ValueError):
+    """A saved opponent model of the current schema whose contents are impossible (negative or non-finite counts, rates outside [0, 1], malformed openings ...)."""
+
+
+def _number(doc: dict[str, Any], key: str, low: float, high: float, default: float) -> float:
+    v = doc.get(key, default)
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)) or not low <= float(v) <= high:
+        raise InvalidModel(f"{key} must be a finite number in [{low}, {high}], got {v!r}")
+    return float(v)
+
+
+def _count(doc: dict[str, Any], key: str) -> int:
+    v = doc.get(key, 0)
+    if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+        raise InvalidModel(f"{key} must be a non-negative whole number, got {v!r}")
+    return v
+
+
+def validate_model(data: dict[str, Any]) -> dict[str, Any]:
+    """The parsed, checked fields of a saved model of the current schema. Raises ``InvalidModel`` naming the first impossible value; nothing is repaired silently."""
+    counts = data.get("counts", {})
+    if not isinstance(counts, dict):
+        raise InvalidModel("counts is not an object")
+    clean_counts: dict[str, float] = {}
+    for k, v in counts.items():
+        if k not in STYLES:
+            raise InvalidModel(f"counts names an unknown style {k!r}")
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)) or float(v) < 0.0:
+            raise InvalidModel(f"count of {k} must be a finite non-negative number, got {v!r}")
+        clean_counts[k] = float(v)
+    out: dict[str, Any] = {"counts": clean_counts, "turns": _number(data, "turns", 0.0, 1e9, 0.0), "games": _count(data, "games"),
+                           "moves_mean": _number(data, "moves_mean", 0.0, float(R.PIECES_PER_SIDE), 3.5),
+                           "strategos_rate": _number(data, "strategos_rate", 0.0, 1.0, 0.1), "onto_enemy_rate": _number(data, "onto_enemy_rate", 0.0, 1.0, 0.1),
+                           "centre_rate": _number(data, "centre_rate", 0.0, 1.0, 0.0), "pred_hits": _count(data, "pred_hits"), "pred_total": _count(data, "pred_total"),
+                           "brier": _number(data, "brier", 0.0, 2.0, 1.0 - 1.0 / len(STYLES))}
+    if out["pred_hits"] > out["pred_total"]:
+        raise InvalidModel("more forecast hits than forecasts")
+    openings = data.get("openings", {})
+    if not isinstance(openings, dict) or len(openings) > MAX_OPENINGS:
+        raise InvalidModel("openings is not an object of at most 64 entries")
+    clean_openings: dict[str, dict[str, Any]] = {}
+    for key, entry in openings.items():
+        if not isinstance(key, str) or not isinstance(entry, dict):
+            raise InvalidModel("an opening entry is malformed")
+        plan, n = entry.get("plan"), entry.get("count")
+        if not isinstance(plan, list) or not 1 <= len(plan) <= R.PIECES_PER_SIDE or isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= MAX_OPENING_COUNT:
+            raise InvalidModel("an opening entry has a bad plan or count")
+        moves: list[list[int]] = []
+        for mv in plan:
+            if (not isinstance(mv, (list, tuple)) or len(mv) != 2 or any(isinstance(x, bool) or not isinstance(x, int) for x in mv)
+                    or not 0 <= mv[0] < R.PIECES_PER_SIDE or not 0 <= mv[1] < MAX_TILES):
+                raise InvalidModel("an opening move is not [piece 0-8, tile]")
+            moves.append([mv[0], mv[1]])
+        if len({m[0] for m in moves}) != len(moves):
+            raise InvalidModel("an opening plan moves one piece twice")
+        clean_openings[key] = {"plan": moves, "count": n}
+    out["openings"] = clean_openings
+    return out
 
 
 class OpponentModel:
@@ -39,17 +102,11 @@ class OpponentModel:
         self.openings: dict[str, dict[str, Any]] = {}
         self.centre_rate = 0.0
         if data and data.get("schema") == MODEL_SCHEMA and data.get("rules") == R.RULES_VERSION:
-            self.counts.update({k: float(v) for k, v in data.get("counts", {}).items() if k in self.counts})
-            self.turns = float(data.get("turns", 0.0))
-            self.games = int(data.get("games", 0))
-            self.moves_mean = float(data.get("moves_mean", self.moves_mean))
-            self.strategos_rate = float(data.get("strategos_rate", self.strategos_rate))
-            self.onto_enemy_rate = float(data.get("onto_enemy_rate", self.onto_enemy_rate))
-            self.pred_hits = int(data.get("pred_hits", 0))
-            self.pred_total = int(data.get("pred_total", 0))
-            self.brier = float(data.get("brier", self.brier))
-            self.centre_rate = float(data.get("centre_rate", 0.0))
-            self.openings = dict(list(data.get("openings", {}).items())[-64:])
+            ok = validate_model(data)                                      # raises InvalidModel: the caller quarantines the record and starts a fresh model
+            self.counts.update(ok["counts"])
+            for key in ("turns", "games", "moves_mean", "strategos_rate", "onto_enemy_rate", "pred_hits", "pred_total", "brier", "centre_rate"):
+                setattr(self, key, ok[key])
+            self.openings = dict(list(ok["openings"].items())[-MAX_OPENINGS:])
 
     # ---- learning
     def observe(self, state_before: State, side: int, plan: list[Move]) -> str:
@@ -79,10 +136,10 @@ class OpponentModel:
             entry = self.openings.get(key)
             encoded = [[p % R.PIECES_PER_SIDE, d] for p, d in plan]
             if entry is not None and entry.get("plan") == encoded:
-                entry["count"] = min(20, entry["count"] + 1)
+                entry["count"] = min(MAX_OPENING_COUNT, entry["count"] + 1)
             else:
                 self.openings[key] = {"plan": encoded, "count": 1}
-            if len(self.openings) > 64:
+            if len(self.openings) > MAX_OPENINGS:
                 self.openings.pop(next(iter(self.openings)))
         return style
 

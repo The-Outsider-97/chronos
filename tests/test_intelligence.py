@@ -159,15 +159,64 @@ class BatchWorkflow(unittest.TestCase):
             self.assertEqual(first['summary']['games'], 2)
             self.assertFalse((Path(directory)/'policy').exists())
 
+    def evaluation(self, directory, **changes):
+        config = BatchConfig(games=2, sizes=(9,), opponents=('rookie',), mode='evaluate', samples=4, per_style=1, max_turns=4, think_ms=30000,
+                             memory_policy=True, **changes)
+        return run_batch(config, Path(directory))
+
     def test_degradation_comparison_requires_matched_frozen_games(self):
-        from dataclasses import asdict
-        baseline = {'rules': R.RULES_VERSION, 'config': asdict(BatchConfig()), 'summary': {'score': .9, 'score95': [.85, .95]}}
-        candidate = {**baseline, 'summary': {'score': .5, 'score95': [.4, .6]}}
-        self.assertEqual(compare_evaluations(baseline, candidate)['status'], 'degradation')
-        self.assertFalse(compare_evaluations(baseline, candidate)['automaticPromotion'])
-        candidate = {**candidate, 'config': {**candidate['config'], 'mode': 'train'}}
-        with self.assertRaises(ValueError):
-            compare_evaluations(baseline, candidate)
+        import copy
+        with tempfile.TemporaryDirectory() as directory:
+            baseline = self.evaluation(directory)
+            candidate = self.evaluation(directory, namespace='candidate')
+            self.assertNotEqual(baseline['runId'], candidate['runId'])
+            result = compare_evaluations(baseline, candidate)
+            self.assertFalse(result['automaticPromotion'])
+            # Two games are one matched pair: far below the cluster minimum, so nothing may be classified.
+            self.assertEqual(result['status'], 'inconclusive')
+            self.assertIn('cluster', result['reason'])
+            # Different game seeds are not matched games.
+            other = self.evaluation(directory, namespace='other', seed=baseline['config']['seed'] + 1)
+            with self.assertRaises(ValueError):
+                compare_evaluations(baseline, other)
+            # A training run is not a frozen evaluation.
+            with tempfile.TemporaryDirectory() as second:
+                training = run_batch(BatchConfig(games=2, sizes=(9,), opponents=('rookie',), mode='off', samples=4, per_style=1, max_turns=4, think_ms=30000), Path(second))
+            with self.assertRaises(ValueError):
+                compare_evaluations(baseline, training)
+            # Tampering with a bound record or the summary is detected.
+            forged = copy.deepcopy(candidate)
+            forged['records'][0]['outcome'] = 'forged'
+            with self.assertRaises(ValueError):
+                compare_evaluations(baseline, forged)
+            forged = copy.deepcopy(candidate)
+            forged['summary']['score'] = 1.0 - forged['summary']['score'] + .25
+            with self.assertRaises(ValueError):
+                compare_evaluations(baseline, forged)
+            # A fake report with only a summary can never be compared.
+            fake = {'rules': R.RULES_VERSION, 'config': baseline['config'], 'summary': {'score': .9}}
+            with self.assertRaises(ValueError):
+                compare_evaluations(fake, fake)
+
+
+    def test_learned_and_unlearned_policies_can_be_compared_on_matched_games(self):
+        """The tooling for the learned-versus-unlearned question (F19): a fresh policy and a stored checkpoint are evaluated frozen on the same held-out games.
+        This checks the mechanics only; with so few games the comparison is, correctly, inconclusive."""
+        kw = dict(sizes=(9,), opponents=('rookie',), samples=4, per_style=1, max_turns=4, think_ms=30000)
+        with tempfile.TemporaryDirectory() as directory:
+            run_batch(BatchConfig(games=4, mode='train', seed=101, **kw), Path(directory))
+            unlearned = run_batch(BatchConfig(games=2, mode='evaluate', seed=202, memory_policy=True, **kw), Path(directory))
+            learned = run_batch(BatchConfig(games=2, mode='evaluate', seed=202, **kw), Path(directory))
+            self.assertNotEqual(unlearned['policyBefore'], learned['policyBefore'])           # different policies ...
+            self.assertNotEqual(unlearned['runId'], learned['runId'])                         # ... are different experiments: results are never reused across them (F03)
+            self.assertTrue(all(r['experimentId'] == learned['runId'] for r in learned['records']))
+            self.assertTrue(all(r['experimentId'] == unlearned['runId'] for r in unlearned['records']))
+            self.assertEqual(unlearned['policyBefore'], unlearned['policyAfter'])             # ... each frozen throughout
+            self.assertEqual(learned['policyBefore'], learned['policyAfter'])
+            result = compare_evaluations(unlearned, learned)
+            self.assertEqual(result['status'], 'inconclusive')
+            self.assertFalse(result['automaticPromotion'])
+            self.assertEqual(result['pairedDifference']['clusters'], 1)
 
 
 class SearchSafeguards(unittest.TestCase):

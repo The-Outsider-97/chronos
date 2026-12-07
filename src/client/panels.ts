@@ -6,6 +6,7 @@ import { openDialog, saveBlob, toast } from "../../../tools/web/src/ui.js";
 import { api } from "./api.js";
 import type { App, Tab } from "./app.js";
 import { newGameDialog } from "./dialogs.js";
+import { planRows, searchRows } from "./search-view.js";
 import { KIND_LABEL, KIND_REACH, KIND_VALUE, SIDE_NAME, describeMove, reasonText, tileName } from "./logic.js";
 import { BOARD_STYLES } from "./model3d.js";
 import type { AgentStatus, Explanation, Learning, Side } from "./types.js";
@@ -55,7 +56,7 @@ export function logLines(app: App): string[] {
     if (rec.choices) out.push(`  Secret choices: P1 ${rec.choices[0]}, P2 ${rec.choices[1]}`);
     if (rec.note) out.push(`  ${rec.note}`);
     if (rec.points) out.push(`  Core points ${rec.points[0]}–${rec.points[1]}`);
-    if (rec.outcome && rec.outcome.kind !== "mutual") out.push(`  → ${rec.outcome.kind === "draw" ? "Draw" : `${SIDE_NAME[(rec.outcome.winner ?? 0) as Side]} wins`}: ${reasonText(rec.outcome.reason)}`);
+    if (rec.outcome && rec.outcome.kind !== "mutual") out.push(`  → ${rec.outcome.kind === "draw" ? "Draw" : `${SIDE_NAME[(rec.outcome.winner ?? 0) as Side]} wins`}: ${reasonText(rec.outcome.reason, app.match?.rules.winPoints)}`);
   }
   return out;
 }
@@ -70,7 +71,7 @@ export function renderControls(app: App, root: HTMLElement): void {
     const potential = endgame.scoringPotential;
     blocks.push(h("section", { class: "card flat", attrs: { role: "status" } },
       h("h3", { text: "First core-point lead wins" }), h("p", { class: "small", text:
-        `At least one side cannot reach ${m?.rules.winPoints ?? 5} points with its remaining material.` +
+        `At least one side cannot reach ${m?.rules.winPoints ?? app.boot.rules.winPoints} points with its remaining material.` +
         (potential ? ` Maximum scoring potential: P1 ${potential[0]}, P2 ${potential[1]}.` : "") +
         " Equal core points keep the game going. Strategos elimination still takes precedence." })));
   }
@@ -90,7 +91,7 @@ export function renderControls(app: App, root: HTMLElement): void {
   const actions = h("div", { class: "actions" });
   const add = (...items: Array<HTMLElement | null>): void => { for (const item of items) if (item) actions.append(item); };
   if (m && app.human && m.phase !== "over") {
-    const need = app.viewer !== null ? m.required[app.viewer] : { min: 1, max: 5 };
+    const need = app.viewer !== null ? m.required[app.viewer] : { min: 1, max: m?.rules.movesPerTurn ?? app.boot.rules.movesPerTurn };
     const ready = app.draft.length >= need.min && app.draft.length <= need.max;
     blocks.push(h("section", { class: "card flat" }, h("h3", { class: "cap-title", text: "Your plan" }),
       h("p", { class: "small", text: app.myPlanSent ? "Plan locked in. Waiting for the turn to be played." : `${app.draft.length} of ${need.max} moves${need.min > 1 ? ` · every piece must move (${need.min})` : ""}. Moves are played in slot order; the other side's plan stays hidden until the turn is played.` }),
@@ -176,12 +177,8 @@ function explanationCard(app: App, e: Explanation, title: string): HTMLElement {
       ["Aggression · core · defence", `${pct(o.features["aggression"])} · ${pct(o.features["core_pref"])} · ${pct(o.features["defence"])}`],
     ])));
   }
-  if (e.search) card.append(h("div", { class: "block" }, h("h4", { text: "Search" }), kv([
-    ["Simulated", `${e.search.simulations} games against ${e.search.samples} likely opponent plans${e.search.truncated ? " (time-boxed)" : ""}`],
-    ["Safe value", num(e.search.securityLevel)], ["Equilibrium weight λ", num(e.search.lambda)], ["Overridden learner", e.search.overridden ? "yes, the search disagreed" : "no"]])));
-  if (e.plan) card.append(h("div", { class: "block" }, h("h4", { text: "Chosen plan" }), kv([
-    ["Value", num(e.plan.value)], ["Worst quarter", num(e.plan.worstQuarter)], ["Strategos risk", pct(e.plan.strategosRisk)],
-    ["Win / lose chance", `${pct(e.plan.winChance)} / ${pct(e.plan.loseChance)}`], ["Moves", String(e.plan.moves)]])));
+  if (e.search) card.append(h("div", { class: "block" }, h("h4", { text: "Search (a sample of the opponent's possible plans)" }), kv(searchRows(e.search))));
+  if (e.plan) card.append(h("div", { class: "block" }, h("h4", { text: "Chosen plan" }), kv(planRows(e.plan))));
   if (e.alternatives?.length) card.append(h("div", { class: "block" }, h("h4", { text: "Alternatives weighed" }), h("table", { class: "mini-table" },
     h("thead", {}, h("tr", {}, ["Style", "Value", "Worst", "Risk"].map((t) => h("th", { text: t })))),
     h("tbody", {}, e.alternatives.slice(0, 5).map((a) => h("tr", {}, h("td", { text: label(a.style) }), h("td", { text: num(a.value) }), h("td", { text: num(a.worst) }), h("td", { text: pct(a.risk) })))))));

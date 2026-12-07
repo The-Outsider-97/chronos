@@ -11,6 +11,7 @@ from typing import Any, Sequence
 
 from . import rules as R
 from .rules import Move, Outcome, Rules, State
+from .seeds import LEGACY_STREAM, STREAM
 
 MODES = ("player-slai", "npc-slai", "player-npc")
 MODE_LABELS = {"player-slai": "Player v. SLAI", "npc-slai": "NPC v. SLAI", "player-npc": "Player v. NPC"}
@@ -56,6 +57,7 @@ class Match:
     decisions: list[dict[str, Any]] = field(default_factory=list)      # what the AI seats decided and why, per turn (public only after the turn is resolved)
     _paused: dict[str, Any] | None = None
     rules_version: str = R.RULES_VERSION
+    npc_stream: str = STREAM                                           # how the computer seats' randomness is derived (see ``seeds``); older saves say ``LEGACY_STREAM``
 
     def __post_init__(self) -> None:
         self.state = State.initial(self.rules)
@@ -210,7 +212,7 @@ class Match:
 
     # ------------------------------------------------------------------------------------------------------------------ persistence
     def to_json(self) -> dict[str, Any]:
-        return {"id": self.id, "mode": self.mode, "rulesVersion": self.rules_version, "rules": {"size": self.rules.size, "moves": self.rules.moves_per_turn, "win": self.rules.win_points,
+        return {"id": self.id, "mode": self.mode, "rulesVersion": self.rules_version, "npcStream": self.npc_stream, "rules": {"size": self.rules.size, "moves": self.rules.moves_per_turn, "win": self.rules.win_points,
                                                              "max": self.rules.max_turns}, "seats": self.seats, "seed": self.seed, "phase": self.phase,
                 "pos": self.state.pos, "turn": self.state.turn, "gone": self.state.strategoi_gone, "sd": self.state.sudden_death,
                 "choices": self.choices, "history": self.history, "outcome": self.outcome.view() if self.outcome else None, "created": self.created,
@@ -218,22 +220,135 @@ class Match:
                                                                                               "next": self._paused.get("next", 0)}}
 
     @classmethod
-    def from_json(cls, data: dict[str, Any]) -> "Match":
-        version = data.get("rulesVersion", "chronos.rules.v1")
-        if version != R.RULES_VERSION and data["phase"] != OVER:
+    def from_json(cls, data: Any) -> "Match":
+        """Rebuild a game from a saved document. The whole document is validated first and nothing is constructed from a part of it: a document that is
+        malformed, internally inconsistent or hand-edited raises ``RuleError("corrupt_save", ...)``; an unfinished game of older rules raises ``rules_version``."""
+        doc = validate_document(data)
+        version = doc["rulesVersion"]
+        if version != R.RULES_VERSION and doc["phase"] != OVER:
             raise R.RuleError("rules_version", "This unfinished game uses older Chronos rules. Start a new game; completed games remain available for replay.")
-        r = data["rules"]
-        m = cls(data["id"], data["mode"], Rules(r["size"], r["moves"], r["win"], r["max"]), data["seats"], data.get("seed", 0))
-        m.state = State(m.rules, data["pos"], data["turn"], data["gone"], data["sd"])
-        m.phase, m.choices, m.history, m.created = data["phase"], list(data["choices"]), list(data["history"]), data.get("created", time.time())
-        m.decisions = list(data.get("decisions", []))
+        r = doc["rules"]
+        m = cls(doc["id"], doc["mode"], Rules(r["size"], r["moves"], r["win"], r["max"]), doc["seats"], doc["seed"])
+        m.state = State(m.rules, doc["pos"], doc["turn"], doc["gone"], doc["sd"])
+        m.phase, m.choices, m.history, m.created = doc["phase"], list(doc["choices"]), list(doc["history"]), doc["created"]
+        m.decisions = list(doc["decisions"])
         m.rules_version = version
-        if data.get("outcome"):
-            o = data["outcome"]
+        m.npc_stream = doc["npcStream"]
+        if doc["outcome"]:
+            o = doc["outcome"]
             m.outcome = Outcome(o["kind"], o["winner"], o["reason"], o.get("detail", ""))
-        if data.get("paused"):
-            m._paused = {"plans": [[(p, d) for p, d in pl] for pl in data["paused"]["plans"]], "next": data["paused"]["next"]}
+        if doc["paused"]:
+            m._paused = {"plans": [[(p, d) for p, d in pl] for pl in doc["paused"]["plans"]], "next": doc["paused"]["next"]}
         return m
+
+
+def _corrupt(why: str) -> "R.RuleError":
+    return R.RuleError("corrupt_save", f"This saved game cannot be restored: {why}.")
+
+
+def _int(value: Any, name: str, low: int | None = None, high: int | None = None) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise _corrupt(f"{name} is not a whole number")
+    if (low is not None and value < low) or (high is not None and value > high):
+        raise _corrupt(f"{name} is out of range ({value})")
+    return value
+
+
+def validate_document(data: Any) -> dict[str, Any]:
+    """Check a saved match document completely and return a normalised copy (defaults filled for fields older saves lack). Raises ``RuleError("corrupt_save")``.
+
+    Checked: the shape of every part; exactly ``2 * PIECES_PER_SIDE`` positions, each an integer on the board or -1, no two pieces on one tile; the phase and the
+    data that must go with it (a paused turn exactly while a choice is pending; an outcome exactly when the game is over); the seats and the mode; and that a
+    recorded resume point is a real slot of the paused plans. Completed games of older rules stay readable for replay: only what a replay reads is required."""
+    if not isinstance(data, dict):
+        raise _corrupt("the document is not an object")
+    for key in ("id", "mode", "rules", "seats", "phase", "pos", "turn", "gone", "sd", "choices", "history"):
+        if key not in data:
+            raise _corrupt(f"'{key}' is missing")
+    doc: dict[str, Any] = dict(data)
+    if not isinstance(doc["id"], str) or not doc["id"].strip():
+        raise _corrupt("the id is empty")
+    if doc["mode"] not in MODES:
+        raise _corrupt(f"the mode {doc['mode']!r} is unknown")
+    if doc["phase"] not in (PLANNING, CHOICE, OVER):
+        raise _corrupt(f"the phase {doc['phase']!r} is unknown")
+    version = doc.setdefault("rulesVersion", "chronos.rules.v1")
+    if not isinstance(version, str):
+        raise _corrupt("the rules version is not text")
+    rules = doc["rules"]
+    if not isinstance(rules, dict) or any(k not in rules for k in ("size", "moves", "win", "max")):
+        raise _corrupt("the rules are incomplete")
+    try:
+        built = Rules(_int(rules["size"], "board size"), _int(rules["moves"], "moves per turn"), _int(rules["win"], "points to win"), _int(rules["max"], "turn limit"))
+    except R.RuleError as exc:
+        if exc.code == "corrupt_save":
+            raise
+        raise _corrupt(f"the rules are out of range ({exc.message})") from exc
+    pos = doc["pos"]
+    total = 2 * R.PIECES_PER_SIDE
+    if not isinstance(pos, list) or len(pos) != total:
+        raise _corrupt(f"there must be exactly {total} piece positions")
+    tiles = [_int(t, f"position {i}", -1, built.size * built.size - 1) for i, t in enumerate(pos)]
+    occupied = [t for t in tiles if t >= 0]
+    if len(occupied) != len(set(occupied)):
+        raise _corrupt("two pieces stand on the same tile")
+    turn = _int(doc["turn"], "turn", 1)
+    for flag in ("gone", "sd"):
+        if not isinstance(doc[flag], bool):
+            raise _corrupt(f"'{flag}' is not true/false")
+    limit = built.max_turns + (1 if doc["sd"] else 0)                  # the Sudden Death turn follows the last regular one
+    if doc["phase"] != OVER and turn > limit:
+        raise _corrupt(f"the turn ({turn}) is past the turn limit ({limit}) of a game still in progress")
+    choices = doc["choices"]
+    if not isinstance(choices, list) or len(choices) != 2 or any(c is not None and c not in R.CHOICES for c in choices):
+        raise _corrupt("the secret choices are malformed")
+    seats = doc["seats"]
+    if not isinstance(seats, list) or len(seats) != 2 or any(not isinstance(s, dict) or s.get("kind") not in SEAT_KINDS for s in seats):
+        raise _corrupt("the seats are malformed")
+    kinds = sorted(str(s["kind"]) for s in seats)
+    if kinds != sorted({"player-slai": ("player", "slai"), "npc-slai": ("npc", "slai"), "player-npc": ("player", "npc")}[doc["mode"]]):
+        raise _corrupt("the seats do not match the mode")
+    if not isinstance(doc["history"], list) or any(not isinstance(h, dict) for h in doc["history"]):
+        raise _corrupt("the history is malformed")
+    seed = doc.setdefault("seed", 0)
+    _int(seed, "seed")
+    created = doc.setdefault("created", time.time())
+    if isinstance(created, bool) or not isinstance(created, (int, float)):
+        raise _corrupt("the creation time is not a number")
+    decisions = doc.setdefault("decisions", [])
+    if not isinstance(decisions, list) or any(not isinstance(d, dict) for d in decisions):
+        raise _corrupt("the decision notes are malformed")
+    stream = doc.setdefault("npcStream", LEGACY_STREAM)
+    if not isinstance(stream, str):
+        raise _corrupt("the random-stream policy is not text")
+    outcome = doc.setdefault("outcome", None)
+    if outcome is not None:
+        if (not isinstance(outcome, dict) or outcome.get("kind") not in ("win", "draw") or outcome.get("winner") not in (0, 1, None)
+                or not isinstance(outcome.get("reason"), str) or (outcome["kind"] == "draw") != (outcome.get("winner") is None)):
+            raise _corrupt("the outcome is malformed")
+    if (doc["phase"] == OVER) != (outcome is not None):
+        raise _corrupt("a finished game must have an outcome, and an unfinished one must not")
+    paused = doc.setdefault("paused", None)
+    if doc["phase"] == CHOICE and paused is None:
+        raise _corrupt("a game waiting for a secret choice has no paused turn")
+    if doc["phase"] == PLANNING and paused is not None:
+        raise _corrupt("a game being planned has a paused turn")
+    if paused is not None:
+        paused = doc["paused"] = dict(paused) if isinstance(paused, dict) else paused      # never edit the caller's document
+        if not isinstance(paused, dict) or not isinstance(paused.get("plans"), list) or len(paused["plans"]) != 2:
+            raise _corrupt("the paused turn is malformed")
+        longest = 0
+        for plan in paused["plans"]:
+            if not isinstance(plan, list):
+                raise _corrupt("a paused plan is malformed")
+            for mv in plan:
+                if not isinstance(mv, (list, tuple)) or len(mv) != 2:
+                    raise _corrupt("a paused move is malformed")
+                _int(mv[0], "paused piece", 0, total - 1)
+                _int(mv[1], "paused destination", 0, built.size * built.size - 1)
+            longest = max(longest, len(plan))
+        paused["next"] = _int(paused.get("next", 0), "resume slot", 0, longest)
+    return doc
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------------- log text

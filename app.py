@@ -32,6 +32,7 @@ from .knowledge import TacticStore, load_library
 from .learner import ChronosLearner
 from .match import CHOICE, MODE_LABELS, MODES, OVER, PLANNING, Match, describe_turn, seats_for
 from .npc import LEVELS, Npc, public_levels
+from .seeds import STREAM, decision_seed
 from .preferences import DEFAULTS, PREF_SCHEMA, THINK_MS
 from .store import Store
 
@@ -100,13 +101,18 @@ class ChronosApp:
                 pass
             cfg = BrainConfig(think_ms=THINK_MS[p["think"]], samples=settings.slai["samples"], per_style=settings.slai["per_style"], style_bonus=settings.slai["style_bonus"],
                               override_margin=settings.slai["override_margin"])
-            self.brain = SlaiBrain(self.bridge, self.learner, self.tactics, ModelBook(self.store.load_model, self.store.save_model), cfg, seed=seed)
+            self.brain = SlaiBrain(self.bridge, self.learner, self.tactics, ModelBook(self.store.load_model, self.store.save_model, self.store.quarantine_model), cfg, seed=seed)
         self.matches: OrderedDict[str, Match] = OrderedDict()
         self.npcs: dict[tuple[str, int], Npc] = {}
         self.pending: dict[tuple[str, int], dict[str, Any]] = {}
         self.finished: set[str] = set()
-        self.current: str | None = self.store.latest_unfinished()
-        self.restored = f"Restored your unfinished game ({self.current})." if self.current else None
+        self.quarantined: list[dict[str, str]] = []                          # saved documents that failed validation and were moved aside (id, reason)
+        self.current: str | None = self._restore_unfinished()
+        notes = [f"Restored your unfinished game ({self.current})."] if self.current else []
+        if self.quarantined:
+            notes.append(f"{len(self.quarantined)} saved game(s) could not be restored and were moved aside, not deleted: "
+                         + "; ".join(f"{q['id']}: {q['reason'][:90]}" for q in self.quarantined[:3]))
+        self.restored = " ".join(notes) or None
 
     # ------------------------------------------------------------------------------------------------------------------ games
     def _remember(self, m: Match) -> None:
@@ -115,12 +121,41 @@ class ChronosApp:
         while len(self.matches) > self.settings.games_kept:
             self.matches.popitem(last=False)
 
+    def _restore_unfinished(self) -> str | None:
+        """The newest unfinished game that can really be restored. A saved game that fails validation is quarantined (kept, with the reason) and the next one is tried."""
+        skipped: list[str] = []
+        for _ in range(50):
+            candidate = self.store.latest_unfinished(tuple(skipped))
+            if candidate is None:
+                return None
+            try:
+                m = self.store.load_match(candidate)
+            except R.RuleError as exc:
+                if exc.code == "corrupt_save":
+                    self._quarantine_match(candidate, exc.message)
+                else:
+                    skipped.append(candidate)
+                continue
+            if m is not None:
+                self._remember(m)
+                return candidate
+            skipped.append(candidate)
+        return None
+
+    def _quarantine_match(self, match_id: str, reason: str) -> None:
+        if self.store.quarantine_match(match_id, reason):
+            self.quarantined.append({"id": match_id, "reason": reason})
+        self.matches.pop(match_id, None)
+
     def get(self, match_id: str) -> Match:
         m = self.matches.get(match_id)
         if m is None:
             try:
                 m = self.store.load_match(match_id)
             except R.RuleError as exc:
+                if exc.code == "corrupt_save":
+                    self._quarantine_match(match_id, exc.message)
+                    exc = R.RuleError("corrupt_save", exc.message[:-1] + "; it was moved aside (not deleted) so it cannot be opened again by mistake.")
                 raise rule_error(exc) from exc
             if m is None:
                 raise NotFound("That game does not exist.", hint="Start a new game.")
@@ -132,7 +167,7 @@ class ChronosApp:
             return None
         try:
             return self.get(self.current)
-        except NotFound:
+        except (NotFound, BadRequest):                                       # gone, or saved in a form that cannot be restored (quarantined by ``get``)
             self.current = None
             return None
 
@@ -162,19 +197,28 @@ class ChronosApp:
             m = Match(uuid.uuid4().hex[:12], mode, rules, seats, seed)
             for s in (0, 1):
                 if seats[s]["kind"] == "npc":
-                    self.npcs[(m.id, s)] = Npc(seats[s]["level"], seed + s)
+                    self._npc(m, s)
             self._remember(m)
             self.current = m.id
             self.store.save_match(m)
             return m
 
-    def _ai_plan(self, m: Match, side: int, *, learn: bool = True) -> list[R.Move]:
+    def _npc(self, m: Match, side: int) -> Npc:
+        """The NPC of a seat, rebuilt from the match when it is not in memory (after a restart): with the per-decision stream it continues exactly as before."""
+        npc = self.npcs.get((m.id, side))
+        if npc is None:
+            npc = self.npcs[(m.id, side)] = Npc(m.seats[side].get("level", "veteran"), m.seed + side, stream=m.npc_stream)
+        return npc
+
+    def _ai_plan(self, m: Match, side: int) -> list[R.Move]:
         kind = m.kind(side)
         if kind == "npc":
-            plan = self.npcs.setdefault((m.id, side), Npc(m.seats[side].get("level", "veteran"), m.seed + side)).plan(m.state, side)
+            plan = self._npc(m, side).plan(m.state, side)
             self.pending[(m.id, side)] = {"kind": "npc", "level": m.seats[side].get("level")}
             return plan
         if kind == "slai" and self.brain is not None:
+            if m.npc_stream == STREAM:                                            # the SLAI player's search is seeded by where in the game it is, not by how many decisions came before
+                self.brain.rng.seed(decision_seed(m.seed, "slai", m.turn, side, "plan"))
             plan, explanation = self.brain.decide_plan(m, side)
             self.pending[(m.id, side)] = {"kind": "slai", "explanation": explanation}
             return plan
@@ -183,7 +227,7 @@ class ChronosApp:
     def _ai_choice(self, m: Match, side: int) -> str:
         if m.kind(side) == "slai" and self.brain is not None:
             return self.brain.decide_choice(m, side)[0]
-        return self.npcs[(m.id, side)].choose(m.state, side) if (m.id, side) in self.npcs else R.CONTINUE
+        return self._npc(m, side).choose(m.state, side) if m.kind(side) == "npc" else R.CONTINUE
 
     def _resolve(self, m: Match) -> dict[str, Any]:
         record = m.resolve()
@@ -366,7 +410,11 @@ def main(argv: list[str] | None = None) -> int:
     client_dir = Path(args.client_dir) if args.client_dir else HERE / "dist"
     try:
         if args.check:
-            findings = ST.check_environment(root, client_dir)
+            try:
+                check_dir: Path | None = load_settings(args.config, args.data_dir, args.port).data_dir
+            except (ValueError, OSError):
+                check_dir = None                                                   # an unreadable configuration is its own problem; the other checks still run
+            findings = ST.check_environment(root, client_dir, data_dir=check_dir)
             print(f"{TITLE} {__version__} on this installation:\n{ST.render(findings)}")
             return 1 if ST.blocking(findings) else 0
         if args.build or (args.dev and ST.check_client(HERE, client_dir).status != "ok"):

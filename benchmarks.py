@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import heur, opponent, rules as R, search
+from . import heur, opponent, rules as R, search, stats
 from .match import Match
 from .npc import Npc
 from .training import decision_seed, summarize
@@ -80,9 +80,7 @@ def paired_interval(records: dict[str, list[dict[str, Any]]], seed: int) -> list
             key = (game['seed'],)
             groups.setdefault(key, {}).setdefault(variant, []).append({'win': 1.0, 'draw': .5, 'loss': 0.0}[game['result']])
     differences = [statistics.mean(g['updated'])-statistics.mean(g['baseline']) for g in groups.values()]
-    rng = random.Random(seed)
-    samples = sorted(statistics.mean(rng.choices(differences, k=len(differences))) for _ in range(5000))
-    return [samples[125], samples[4874]]
+    return stats.bootstrap_interval(differences, seed)
 
 
 def compare(directory: Path, *, trials: int = 4, sizes: tuple[int, ...] = R.SIZES, levels: tuple[str, ...] = ('rookie', 'regular', 'veteran'),

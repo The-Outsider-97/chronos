@@ -32,6 +32,9 @@ SPECS = (
 )
 STAGES = tuple(s.key for s in SPECS)
 HUB = AgentHub(SPECS)                              # the shared hub (``--check`` probes it); a bridge built without one uses it
+PENDING_MAX = 256                                     # telemetry waiting for the observability agent: never more than this, whatever the agent does
+HEALTH_WINDOW = 60                                    # decisions the health forecast looks at
+FLUSH_AT = 20                                         # a batch goes out when this many records are waiting
 RISK_FLOOR = 0.55                                    # a plan is never vetoed below this chance of losing the Strategos, whatever the agent's adaptive threshold says
 
 # HTN: style -> (step, fact it needs or None). A style is feasible when its steps' facts all hold.
@@ -108,7 +111,9 @@ class SlaiBridge:
         self.executor = ThreadPoolExecutor(max_workers=6, thread_name_prefix="chronos-slai")
         self.dropped_background = 0
         self.registered: dict[str, Any] = {}
-        self.pending: list[dict[str, Any]] = []
+        self.pending: deque[dict[str, Any]] = deque()                 # transport only: bounded by PENDING_MAX, overflow is counted in ``telemetry_dropped``
+        self.health: deque[bool] = deque(maxlen=HEALTH_WINDOW)        # one flag per decision (degraded or not), independent of whether telemetry was delivered
+        self.telemetry_dropped = 0
         self.sent = 0
         self.last_forecast: dict[str, Any] = {}
         self.last_report: dict[str, Any] = {}
@@ -300,15 +305,28 @@ class SlaiBridge:
             return ("veto" if risk >= 0.75 else "proceed"), f"lite ({type(exc).__name__}: {str(exc)[:60]})"
 
     # ------------------------------------------------------------------------------------------------------------------ telemetry and forecasts
+    def _enqueue(self, decisions: list[dict[str, Any]]) -> None:
+        """Append to the bounded transport queue; the oldest records are dropped and counted when it is full."""
+        for d in decisions:
+            if len(self.pending) >= PENDING_MAX:
+                self.pending.popleft()
+                self.telemetry_dropped += 1
+            self.pending.append(d)
+
+    def fallback_rate(self) -> float | None:
+        """Share of the last ``HEALTH_WINDOW`` decisions (or all of them while fewer have been made) that used a fallback; ``None`` before any decision."""
+        return None if not self.health else sum(self.health) / len(self.health)
+
     def record(self, decision: dict[str, Any]) -> None:
-        self.pending.append(decision)
         self._decisions += 1
-        if len(self.pending) >= 20:
-            self.flush()
-        if self._decisions % 60 == 0 and self.usable("evaluation"):
-            fallback = sum(1 for d in self.pending[-20:] if d.get("degraded"))
-            state = {"agent_performance_metrics": {"fallback_rate": fallback / 20.0, "decisions": 60}}
+        self.health.append(bool(decision.get("degraded")))          # health first: sending, dropping or failing to send telemetry cannot change it
+        if self._decisions % HEALTH_WINDOW == 0 and self.usable("evaluation"):
+            rate, n = self.fallback_rate(), len(self.health)
+            state = {"agent_performance_metrics": {"fallback_rate": rate, "decisions": n}}
             self.background("evaluation", lambda agent: self._forecast(agent, state))
+        self._enqueue([decision])
+        if len(self.pending) >= FLUSH_AT:
+            self.flush()
 
     def _forecast(self, agent: Any, state: dict[str, Any]) -> Any:
         out = agent.predict(state)
@@ -320,7 +338,8 @@ class SlaiBridge:
     def flush(self) -> None:
         if not self.pending or not self.usable("observability"):
             return
-        batch, self.pending = self.pending, []
+        batch = list(self.pending)
+        self.pending.clear()
         payload = {"task_name": "chronos.decide", "agent_name": "chronos.slai", "operation_name": "decide", "service": "chronos-slai",
                    "latencies": [{"subject": "chronos.decision", "duration_ms": b["ms"], "status": "ok" if not b.get("error") else "error"} for b in batch],
                    "throughput": [{"subject": "chronos.plans", "count": len(batch), "success_count": sum(1 for b in batch if not b.get("error")),
@@ -336,6 +355,8 @@ class SlaiBridge:
 
         if self.background("observability", job):
             self.sent += 1
+        else:                                                                         # the agent was busy: keep the batch (bounded) for the next flush
+            self._enqueue(batch)
 
     # ------------------------------------------------------------------------------------------------------------------ reporting
     def status(self) -> dict[str, Any]:
@@ -343,7 +364,8 @@ class SlaiBridge:
                 "agents": {k: {**s.view(), "label": next(sp.label for sp in SPECS if sp.key == k), "purpose": next(sp.purpose for sp in SPECS if sp.key == k)}
                            for k, s in self.stages.items()},
                 "planning": {"decompositions": self.decompositions, "stylesMasked": self.masked_total}, "risk": {"verdicts": self.verdicts, "vetoes": self.vetoes},
-                "telemetry": {"batchesSent": self.sent, "pending": len(self.pending), "lastReport": self.last_report}, "forecast": self.last_forecast}
+                "telemetry": {"batchesSent": self.sent, "pending": len(self.pending), "pendingMax": PENDING_MAX, "dropped": self.telemetry_dropped,
+                              "fallbackRate": self.fallback_rate(), "healthWindow": len(self.health), "lastReport": self.last_report}, "forecast": self.last_forecast}
 
     def close(self) -> None:
         self.flush()

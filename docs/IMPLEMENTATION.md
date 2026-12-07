@@ -1,152 +1,69 @@
-# Chronos rules v2 and SLAI decision improvements
+# Implementation record: the December 2026 audit (F01–F20)
 
-## Source revisions and scope
+This page records what was done about each finding of the *Chronos technical, scientific and intelligence audit* (findings F01–F20), what was verified and how, and what
+is **not** established. The audit's line numbers refer to other revisions, so every finding was re-checked against this tree before it was changed. Where this page says
+"tested", it means the test named exists in this repository and passed on the date below; it does not mean the behaviour was observed on real players.
 
-- Chronos maintained branch: `main`, commit `6830a1926130b5f27378d7afceee486b67da05921d2e1b9165236755c1ee18e6`.
-- SLAI maintained release: `SLAI-v.2.5`, commit `4293132566181edb752987d7255c28f0599c701f`.
-- The branch heads were checked again before publication and were unchanged.
-- Direct Git transport was unavailable. All 98 Chronos files were retrieved through GitHub and checked against their Git SHA-256 blob hashes. SLAI source was
-  matched to the pinned Git tree; unrelated missing assets and uninitialized application/model submodules were not represented as Chronos defects.
-- Changes are published on review branches. Neither maintained branch was merged or overwritten.
+## Disposition
 
-SLAI's existing external dispatcher dropped `schema_fingerprint` from configuration and from its reuse digest. The companion fix is
-[SLAI PR 126](https://github.com/The-Outsider-97/SLAI/pull/126), targeting `SLAI-v.2.5`; its final commit is `630ac87322ddd10b7d8c6ac02c507cf788f5337c`.
-Apply that fix with this Chronos branch. Chronos explicitly disables learning, with an actionable error, if the dispatcher does not bind the fingerprint.
+| ID | Finding | What changed | Evidence in this repository |
+| --- | --- | --- | --- |
+| F01 | The dispatcher dropped `schema_fingerprint` | The maintained `external_dispatch.py` forwards it; readiness now checks the binding (F12). | `tests/learning/test_external_schema_routing.py`, `test_external_persistence.py`; `--check` "schema binding" |
+| F02 | Old decisions credited under a changed policy | Decisions carry the policy's *behaviour fingerprint*; an episode is used for the gradient only if all its decisions match the current one; stale and unversioned counts are reported. | `tests/learning/test_policy_staleness.py` (7), `test_softmax_policy.py` |
+| F03 | Evaluation cache not bound to the policy evaluated | Experiment identity (run ID) covers config, rules, learning fingerprint, code, brain and learner settings, tactics and agent state; comparison verifies every record against it. | `test_intelligence.BatchWorkflow` (frozen comparison; learned vs unlearned have different run IDs and their own records) |
+| F04 | Restored games could violate invariants | `validate_document` checks the whole saved document before a game is built; a damaged game is quarantined with its reason, the next restorable game is restored. | `test_audit_fixes.SavedGameValidation`, `QuarantineStore`; `test_audit_operations.ApplicationRestore` |
+| F05 | Persisted opponent statistics unvalidated | `validate_model` refuses negative, non-finite or impossible values and malformed openings; `ModelBook` quarantines and starts a fresh model. | `test_audit_fixes.OpponentModelValidation` |
+| F06 | Candidates could leave the allowed style set | Emergency tactics are relabelled within the allowed set (with a note); the probe candidate exists only when `probe` is allowed; the exhausted-budget fallback uses an allowed style. | `test_audit_fixes.RestrictedSearch` |
+| F07 | Unbounded telemetry | The queue holds at most 256 records; overflow drops the oldest and is counted. | `test_audit_operations.TelemetryAndHealth` |
+| F08 | Health reported zero fallback after total degradation | Health is a separate sliding window of 60 decisions, computed before any flush. | same |
+| F09 | Flush updates missing from counters | The pipeline's optimiser-step count is the shared service's own count of applied updates. | `test_audit_operations.LearnerCounters` |
+| F10 | Tiny temperatures divide by zero | The softmax is over eligible candidates with the largest eligible score subtracted; non-finite candidates are never chosen; degenerate distributions fall back to the best candidate. | `test_audit_fixes.ChoiceNumerics` (temperatures down to 1e-300) |
+| F11 | `probe` could never be assigned | `probe` means "no style explains the plan" (threshold 0.30), documented with a reproducible calibration and its limits. | `test_audit_fixes.ProbeClassification`, `CalibrationTool`; [CLASSIFIER_CALIBRATION.md](CLASSIFIER_CALIBRATION.md) |
+| F12 | Imports are not readiness | `--check` and start-up report initialisation, schema binding, persistence and restore separately, using an isolated probe directory that is removed afterwards. | `test_audit_operations.ReadinessChecks` |
+| F13 | NPC randomness not restored | Random choices are seeded from (seed, turn, side, purpose) under `chronos.stream.v2`; older games keep the legacy stream. | `test_audit_fixes.NpcResumeDeterminism`, `test_stats.DecisionStreams` |
+| F14 | Frozen evaluation still adapted and shared opponent state | Evaluation never writes opponent models; the adaptation scope (`frozen`, `session`, `persist` for training) is part of the run identity and the report; each namespace and mode has its own store. | `test_audit_operations.EvaluationIsolation` |
+| F15 | Intervals ignored pairing and draws | Cluster (pair) scores, Student-t intervals, paired differences over matched pairs, no classification below 8 pairs; the archived bootstrap is unchanged so archived numbers reproduce. | `test_stats` (20) |
+| F16 | Append-only ledger read in full at start | Start-up reads only the tail, rotates an oversized ledger (full history kept as an archive segment), recovers an interrupted rotation; the SQLite receipts are untouched. | `test_audit_operations.LedgerRotation` |
+| F17 | Timeline fixed at five slots | The timeline shows as many slots as the active rules allow (1–9); result texts name the active core-point target. | `tests_ts/search-view.test.ts` (rules-driven wording); type-checked client |
+| F18 | Overstated "chance" and "safe value" labels | The panel says what the numbers are: fractions of the sampled opponent plans, the value against that sample, an upper bound and gap, the worst case of the final random draw. The backend reports the coverage fields. | `tests_ts/search-view.test.ts`; `RestrictedSearch.test_search_reports_coverage_and_a_bound` |
+| F19 | Learned-policy strength not demonstrated | **Evidence gate, not closed.** Tooling and protocol only: frozen learned-vs-unlearned paired comparison, sample-size planning (`stats.required_clusters`), refusal of mismatched comparisons. No strength result exists. | [EVALUATION.md](EVALUATION.md); `test_intelligence` (learned vs unlearned mechanics), `test_stats.SampleSizePlanning` |
+| F20 | Full verification incomplete | **Evidence gate, not closed.** The verification run below, and the release procedure in [EVALUATION.md](EVALUATION.md). | below |
+| P3 | `_ai_plan(learn=...)` unused | The argument is removed; there is no separate learning path. | `test_slai`, `test_routes` |
 
-## Implemented
+The audit's redundancy table (section 8) asked for the following and nothing else, and it was followed: counters derived from one authority (F09), health separated from
+transport (F07/F08), one experiment identity (F03/F14), the ledger and the receipts kept as two documents with their own roles (F16), no module deleted. Its phase 4 item
+("independently constructed evaluation adversaries", "exact small endgames", human play) was **not** implemented: the NPCs and SLAI still share the heuristics code.
 
-| Area | Final behavior and files |
+## Behaviour changes worth knowing
+
+* New games use the v2 random stream; a game saved before this keeps the stream it was started with. Evaluation run IDs differ from those of the previous version (the
+  manifest changed), so earlier evaluation reports cannot be compared with new ones.
+* `--opponent-adaptation` is a new option; an evaluation is frozen by default, training persists. Run directories now include the namespace and mode
+  (`<data-dir>/<namespace>/<mode>`).
+* Reports carry `scoreInterval` (pairs, Student t) in place of the earlier `score95` (Wilson over games).
+* The learner's behaviour fingerprint replaces the state hash as the decision's `policy_version`.
+* `compare_evaluations` now ignores *where* a policy came from (fresh in memory or a stored checkpoint) so that a learned and an unlearned policy can be compared; every other
+  setting must match.
+
+## Verification obtained (7 December 2026, this machine)
+
+| Check | Outcome |
 | --- | --- |
-| Strategos | `rules.py` gives it a separate eight-direction, one-tile reach table. Scout and Warden geometry is retained. Server validation, search, NPCs and threats share this authority. `src/client/logic.ts` mirrors the geometry for both 2D and 3D via `board-model.ts`. |
-| Alternative victory | `maximum_core_points` matches surviving values to available core multipliers. Current material plus its largest value is the special case. `check_end` applies first-lead victory only after existing higher-priority endings. Ties continue; entered Sudden Death keeps its full-turn settlement. |
-| Live/simulation parity | `finish_turn_outcome` is shared by `match.py` and `search.py`. Search now settles turn limits and existing Sudden Death; last-slot mutual continuation checks the resulting position even when no moves remain. |
-| Records and UI | Boards, resolved slots and turn records carry scoring potential and alternative-condition state. Stable reason: `insufficient_scoring_potential`; outcome details include bounds and points. The UI explains activation without implementing a second victory engine. |
-| Compatibility | `chronos.rules.v2` saves, `chronos.learning.v2` features/checkpoints, and `chronos.opponent.v2` models. Old completed games remain replayable; old active games return `rules_version` and require restart. Legacy replay does not apply current reachability to historical moves. |
-| Search | Feasible-style coverage before noisy variants; full-length adversarial samples; immediate scoring/Strategos-strike candidates; low-material first-slot alternatives; complete opponent enumeration when its whole legal space is at most 64 plans with at most two pieces. Exact terminal resolution remains authoritative. |
-| Selection and execution | Sampled terminal wins precede style/exploration preferences; sampled preventable terminal losses are excluded when a sampled-safe alternative exists. Lower-tail value contributes to mixed selection. Exposed Strategos escapes move earlier. Mandatory movement is preserved even if distinct destinations cannot be found. |
-| Efficiency | Profiled scoring multipliers are cached per board. Simulation-pair and final-position caches are bounded to 4,096 entries each per search. Repeated observations and retried policy decisions do not create duplicate learning signals. |
-| Learning | Both scoring bounds and first-lead state extend the policy from 24 to 27 features. Discount-correct potential shaping terminates at zero; terminal rewards remain exactly win +1, loss -1, draw 0. Existing executed-action credit guards are reused. Failed feedback aborts an incoherent episode. |
-| Durable reward claims | Existing shared SQLite infrastructure claims an episode before its update. Claims survive ledger eviction and interruption. An interrupted update may be lost, but its terminal reward is never retried. This is at-most-once credit, not an atomic transaction spanning SQLite and policy checkpoints. |
-| Opponent model | Confidence depends on effective evidence and pre-update Brier skill. Surprising behavior discounts stale counts faster. Repeated public openings are bounded, persisted, and validated before use. Human/NPC-level/SLAI profiles remain separate; Off stops new opponent-learning writes. |
-| Headless workflow | `training.py` reuses Match, SlaiBrain, ChronosLearner and SLAI checkpoints for NPC batches, two-seat self-play, side/size/seed balancing, a staged curriculum, frozen evaluation, resume, checkpoint selection and explicit rollback. Completed batch games are not replayed for reward. Interrupted episodes credit only new decisions. |
-| Evaluation workflow | `benchmarks.py` loads unchanged reference AI code with current rules for both variants. Matched frozen-report comparison flags degradation/gain/inconclusive results without automatic promotion. Expensive experiments stay outside the interactive turn path. |
+| Chronos Python: `test_match` 14, `test_rules` 32, `test_store` 6, `test_revised_rules` 15, `test_stats` 20, `test_audit_fixes` 30, `test_audit_operations` 24, `test_intelligence` 18, `test_slai` 26, `test_routes` 23 (a real server on a loopback port), `test_models3d` 19 | **227 tests, all passed** (each module run separately) |
+| Shared learning suite (`tests/learning`) | 91 tests: **1 failure and 3 errors, all in `test_memory_checkpoint.py`**, which fail inside SLAI's replay-memory finite-value check (an `isinstance` test against a tensor class) on a machine where PyTorch is not installed. They are the same four that failed before these changes and do not touch the policy, dispatcher or Chronos; the PyTorch-less environment is the likely cause, but that was not isolated further. The other 87 passed. |
+| TypeScript: `tsc -p tsconfig.json` (TypeScript 5.9.3) and `tsx --test tests_ts/*.test.ts` (tsx 4.23.15) | Clean; **34 tests passed**. The versions equal those in `package-lock.json`. The repository's own `node_modules` hold Windows binaries, so a Linux copy of the same versions was used. |
+| Client build | `dist/js` compiled with `tsc -p tsconfig.build.json`, `dist/build.json` regenerated; `python -m applications.chronos --check` reports "Web client" current. |
+| `python -m applications.chronos --check` | 0 blocking problems, 2 warnings (not in a virtual environment; the Planning agent needs PyTorch). Schema binding, checkpoint persistence and restore all **ok**. |
+| Headless runs through the real command line | A training run, two matched frozen evaluations and a `--reference-report` comparison ran end to end; the comparison was correctly "inconclusive" for lack of pairs. |
 
-No new external dependencies or model family were introduced. Existing Planning, Collaborative, Evaluation, Observability, governed knowledge and external-learning
-interfaces are retained. The companion SLAI change is one configuration-allowlist entry plus a regression test.
+## What is not established
 
-## Playing-strength evidence
-
-The final fixed-size experiment used seed base **731240**, **48 trials**, three board sizes, all three current NPC levels, both starting sides, **12 opponent plans**
-and **3 candidates per style**, with no search truncation. It played **864 games per variant (1,728 total)**. Reference and updated AI used the same updated rules
-and NPC implementation, frozen uniform opponent models, and no learned-policy or optional-agent advantage. Variant execution order was seeded and interleaved.
-
-| Metric | Baseline search | Updated search |
-| --- | ---: | ---: |
-| Wins / losses / draws | 757 / 103 / 4 | 799 / 63 / 2 |
-| Score, draw = half | 87.85% | 92.59% |
-| Mean final core advantage | 3.186 | 3.303 |
-| Strategos survival | 98.15% | 99.31% |
-| Illegal plans | 0 | 0 |
-| Mean decision latency | 26.28 ms | 25.84 ms |
-| P95 decision latency | 36.88 ms | 34.65 ms |
-| Simulations | 1,504,584 | 1,449,257 |
-| Simulations/second | 10,555 | 10,654 |
-
-The score gain was **4.745 percentage points**, with a **95% paired cluster-bootstrap interval of +2.431 to +7.002 points**. Bootstrap clusters keep all boards,
-opponent levels, sides and variants for each seed together; 5,000 deterministic resamples are used. Rookie score remained 100%; Regular rose from 95.14% to
-99.48%, and Veteran from 68.40% to 78.30%.
-
-This supports a gain against these NPCs under these settings. It does not establish human playing strength, robustness to every unseen strategy, trained-policy
-improvement or a general equilibrium guarantee. Matrix columns are approximate outside explicitly enumerated small endgames. A sampled zero-loss plan is not a
-proof of safety against an unrepresented plan.
-
-Development selection is disclosed in `benchmark-development-history.json`: the first revision scored 95/108 wins against 98/108 for the reference and was not
-accepted as an improvement. Better full-turn opponent coverage and tactical candidates raised it to 100/108; a separate 216-game-per-variant check scored
-202 versus 194 wins. The final 864-game-per-variant experiment then used fresh seeds and a fixed size, with no subsequent search tuning.
-
-`benchmark-final.json` contains configuration, reference file hashes, grouped metrics and uncertainty estimates. Its companion `benchmark-final-records.json.gz`
-contains every game result, seed, side, board, decision latency and simulation count. The archive hash is in the JSON summary.
-
-## Learning and integration evidence
-
-The explicit memory-only experiment in `learning-validation.json` ran **24 games**, including self-play, with three board sizes and all NPC levels. It recorded
-**219 decisions**, **30 seat episodes**, **7 optimizer updates**, changed the parameter hash from `c279cbb94c656c2a` to `829476da54df2e15`, and generated no illegal
-plans. It saved and restored **zero checkpoints**, as requested by `--memory-policy`. Its 20 wins and 4 losses mix NPC and self-play results and are not a strength
-claim. Peak traced Python allocations were **6,937,832 bytes**; CPU time was **18.109 seconds**, wall time **20.623 seconds**. These are not total process RSS or
-native-library memory measurements, and tracing adds latency.
-
-Observed opponent Brier values after that experiment were 0.8636 (Rookie), 0.8407 (Regular), 0.7854 (Veteran), and 0.4487 (SLAI). These use heuristic style labels,
-not ground-truth intent. The uniform seven-style Brier reference is approximately 0.8571. Forecast confidence remains low for weakly predicted opponents; these
-results do not prove a broad opponent-model accuracy gain.
-
-`agent-integration.json` records actual initialization of all four optional agents, a legal decision using real Planning and governed knowledge, and a real
-Collaborative risk response. Separate explicitly synthetic contract checks exercised Evaluation and Observability. Evaluation answered successfully; Observability
-answered with `status=degraded`, no pipeline errors, and a reported system incident. This is not reported as healthy integration. Timeout, breaker and fallback
-behavior are covered by focused tests. UTF-8 console mode was needed to avoid the installed environment's cp1252 logging errors.
-
-## Verification results and limits
-
-Environment: Python 3.12.10, NumPy 2.4.4, Node 24.19.0, installed TypeScript compiler 6.0.3. The project lock specifies TypeScript 5.9.3.
-
-| Check | Observed result |
-| --- | --- |
-| Focused rules, match, search, opponent, agents, governed knowledge, storage, learning-mechanics and schema-routing checks | **103 passed**; includes 15 revised-rule tests and all 512 surviving-material subsets. Some test groups overlap the counts below. |
-| Shared external-learning regression plus schema-routing test | **23 passed**. |
-| Dedicated 3D model suite | **19 passed**, in 109.087 seconds. |
-| Client logic/camera tests compiled by the actual TypeScript compiler and run with Node | **23 passed**, including all 1,113 size/kind/tile geometry cases and 83 v2 replay turns; legacy replay also passed. |
-| `npm run typecheck` | Passed using installed TypeScript 6.0.3 through its genuine command-line API; locked 5.9.3 could not be installed. |
-| `npm run build` | Passed through the established shared build script; generated client JavaScript and build record included. |
-| `npm ci --prefer-offline --no-audit --no-fund` | Failed: package registry DNS unavailable. |
-| `npm test` | Could not run its `tsx` command because that dependency was unavailable. The same test sources passed via compiler plus Node as described above; this is not claimed as a passing `npm test`. |
-| Chronos full unittest command | A complete run executed **125 tests**, with **2 failures and 3 errors**. Four failing/erroring learning paths depend on filesystem checkpoints denied by WinError 5; HTTP class setup was denied loopback sockets by WinError 10013, so that class's tests did not execute. |
-| Later full Chronos repeats | Did not yield another complete result: one was interrupted; the diagnostic repeat ended during SGEO model validation without a unittest summary. They are not passing runs. Final focused checks passed after the later changes. |
-| Full SLAI unittest discovery | Attempted and interrupted after stalling in Reader/JobEngine; no full regression pass or final failure count is claimed. |
-| `python -m applications.chronos --check`, with `PYTHONUTF8=1` | **0 blocking problems, 0 warnings** after the client rebuild. This startup check does not exercise filesystem checkpoint restore or HTTP game execution. |
-
-The four checkpoint-dependent full-run problems were `test_evaluate_mode_never_changes_the_policy`, `test_the_action_mask_is_obeyed`,
-`test_the_real_learner_trains_checkpoints_and_restores`, and `test_games_run_through_every_stage_and_learn`. In-memory counterparts verify policy freezing,
-legal masks/choices, updates, terminal credit and duplicate protection. Durable checkpoint save/restore, incompatible-checkpoint rejection and rollback remain
-unverified in this environment. No shared path-security checks were weakened to make those tests pass.
-
-Original test expectations were changed only where the new rules require it: the obsolete low-material non-terminal assertion, one hidden-plan fixture's
-two-tile Strategos move, and the opponent-confidence assertion that previously depended only on observation volume.
-
-## Reproduce
-
-From a normal SLAI environment with the companion schema fix and this Chronos branch:
-
-```powershell
-python -m unittest discover -s applications/chronos/tests -t .
-python -m unittest tests.learning.test_external_learning tests.learning.test_external_schema_routing
-
-# In applications/chronos:
-npm ci
-npm run typecheck
-npm test
-npm run build
-
-# From SLAI; use an unchanged checkout/copy of the pinned Chronos commit as the reference:
-python -m applications.chronos.benchmarks --baseline-dir applications/chronos_baseline --output tmp/chronos-confirmation.json --seed 731240 --trials 48 --samples 12 --per-style 3
-
-python -m applications.chronos.training --data-dir tmp/chronos-training --mode train --games 48 --curriculum
-python -m applications.chronos.training --data-dir tmp/chronos-training --mode evaluate --games 48 --seed 811791 --namespace heldout
-```
-
-When inspecting archived records:
-
-```python
-import gzip, json
-with gzip.open('applications/chronos/docs/benchmark-final-records.json.gz', 'rt') as stream:
-    games = json.load(stream)
-assert len(games['baseline']) == len(games['updated']) == 864
-```
-
-## Remaining release gates
-
-1. Apply the SLAI schema-binding fix and rerun HTTP and durable-checkpoint tests on an unrestricted local development environment.
-2. Run the exact locked npm toolchain and `npm test`; retain a current generated build.
-3. Investigate Observability's degraded system report and complete broader SLAI regression independently of this small dispatcher change.
-4. Evaluate durable trained checkpoints against frozen compatible policies, additional adversarial opponents and humans. Automatic checkpoint promotion is not implemented.
-5. Add broader tactical-sequence learning or replay sampling only after held-out measurements show value. No new replay/training algorithm was added speculatively.
-
-The implementation and measured search gain are delivered for review. Production readiness and durable learned-policy strength are not claimed.
+* **Learned strength (F19).** Nothing here shows that the learned policy plays better than the unlearned one, or that it generalises. The runs above use two to four games.
+* **Full release (F20).** Not a clean-checkout run on the locked toolchain, not the whole SLAI repository (only its learning suite was run), and no continuous integration.
+  The audit's environmental failures (checkpoint-path permissions, loopback access) did not occur on this machine, so this run cannot say whether they remain on the machine
+  where they occurred. They are environmental, not product defects, and the readiness probe now reports them separately.
+* **PyTorch agents.** The Planning and Evaluation agents were exercised only through test doubles with the same interface.
+* **Browser behaviour.** The client was type-checked and its pure logic tested; the timeline and panel were not rendered in a real browser, and WebGL was not run.
+* **Interval coverage.** The Student-t interval over pairs is a standard small-sample interval; its coverage on Chronos games was not measured (a synthetic simulation of the
+  planning formula and of the false-classification rate is in `test_stats`, and uses coin-flip games, not Chronos).
+* **Classifier intent.** See [CLASSIFIER_CALIBRATION.md](CLASSIFIER_CALIBRATION.md): `probe` is "unexplained", measured on synthetic plans only.

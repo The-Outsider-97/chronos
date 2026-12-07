@@ -12,6 +12,7 @@ from typing import Sequence
 from . import rules as R
 from .heur import Ctx, STYLES, build_plan, random_plan, situation
 from .rules import Move, State
+from .seeds import LEGACY_STREAM, STREAM, decision_seed
 
 LEVELS = ("rookie", "regular", "veteran")
 LEVEL_LABELS = {"rookie": "Rookie", "regular": "Regular", "veteran": "Veteran"}
@@ -21,13 +22,22 @@ LEVEL_BLURBS = {"rookie": "Plays a few hasty moves and often wanders. Forgiving.
 
 
 class Npc:
-    def __init__(self, level: str = "veteran", seed: int = 0) -> None:
+    """``stream`` is how its randomness is derived. ``chronos.stream.v2`` seeds every decision from ``(seed, turn, side)``, so an NPC rebuilt after a restart plays
+    exactly what the uninterrupted one would have. The legacy stream is one generator advancing through the game (what games saved by earlier versions used, and
+    what a caller that reseeds ``rng`` itself, such as the headless batch runner, relies on); it cannot be restored mid-game."""
+
+    def __init__(self, level: str = "veteran", seed: int = 0, *, stream: str = LEGACY_STREAM) -> None:
         if level not in LEVELS:
             raise R.RuleError("npc_level", f"NPC level is one of {', '.join(LEVELS)}.")
-        self.level = level
+        self.level, self.seed, self.stream = level, seed, stream
         self.rng = random.Random(seed)
 
+    def _stream(self, state: State, side: int, purpose: str) -> None:
+        if self.stream == STREAM:
+            self.rng.seed(decision_seed(self.seed, "npc", state.turn, side, purpose))
+
     def plan(self, state: State, side: int) -> list[Move]:
+        self._stream(state, side, "plan")
         ctx = Ctx(state, side)
         if self.level == "rookie":
             if self.rng.random() < 0.35:
@@ -52,6 +62,7 @@ class Npc:
     def choose(self, state: State, side: int) -> str:
         """The secret choice after both Strategoi fell: a rookie flips a coin, the others always continue (it never loses by doing so)."""
         if self.level == "rookie":
+            self._stream(state, side, "choice")
             return self.rng.choice(R.CHOICES)
         return R.CONTINUE
 

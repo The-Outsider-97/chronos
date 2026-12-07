@@ -34,6 +34,7 @@ FEATURES = ("turn", "own_pieces", "foe_pieces", "own_material", "foe_material", 
             "foe_exposure", "own_progress", "foe_progress", "opp_aggression", "opp_core_pref", "opp_defence", "opp_strategos", "opp_confidence", "opp_predictability",
             "few_pieces", "no_strategoi", "sudden_death", "own_scoring_potential", "foe_scoring_potential", "first_lead_wins", "bias")
 LEDGER_KEEP = 4096
+LEDGER_COMPACT_BYTES = 4 * 1024 * 1024        # above this the active ledger is rotated at start-up: the whole old file is kept as an archive segment
 IDLE_ABORT_S = 900.0
 DEFAULT_HYPER = {"learning_rate": 0.05, "gamma": 0.999, "baseline_momentum": 0.9, "entropy_coef": 0.0, "weight_decay": 0.0, "max_grad_norm": 5.0,
                  "max_param_norm": 4.0, "advantage_clip": 5.0, "temperature": 2.0}
@@ -155,19 +156,68 @@ class ChronosLearner:
     def _ledger_path(self) -> str | None:
         return os.path.join(self.state_dir, "episodes.jsonl") if self.state_dir else None
 
+    @staticmethod
+    def _tail_lines(path: str, n: int) -> list[str]:
+        """The last ``n`` complete-or-torn lines of a file, reading backwards in blocks: memory and I/O follow ``n``, not the size of the history."""
+        block = 1 << 16
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            pos = f.tell()
+            chunks: list[bytes] = []
+            newlines = 0
+            while pos > 0 and newlines <= n:
+                step = min(block, pos)
+                pos -= step
+                f.seek(pos)
+                data = f.read(step)
+                chunks.append(data)
+                newlines += data.count(b"\n")
+        raw = b"".join(reversed(chunks)).split(b"\n")
+        if pos > 0:
+            raw = raw[1:]                                                # the first line of a block read from the middle may be cut: never parse it
+        lines = [b.decode("utf-8", "replace") for b in raw if b.strip()]
+        return lines[-n:]
+
+    def _rotate_ledger(self, path: str, tail: list[str]) -> None:
+        """Keep the full old ledger as an archive segment and start a new active file holding only ``tail``. Crash-safe: the new file is written and synced
+        under a temporary name, then the two renames happen; ``_recover_ledger`` completes an interrupted rotation. The durable receipts (SQLite) are untouched."""
+        tmp, archive = path + ".rotating", f"{path}.{int(time.time())}.archive"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write("".join(line.rstrip("\n") + "\n" for line in tail))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(path, archive)
+        os.replace(tmp, path)
+
+    @staticmethod
+    def _recover_ledger(path: str) -> None:
+        """A rotation interrupted between its two renames leaves the new file under its temporary name and no active file: finish it."""
+        tmp = path + ".rotating"
+        if os.path.isfile(tmp) and not os.path.isfile(path):
+            os.replace(tmp, path)
+
     def _load_ledger(self) -> None:
         path = self._ledger_path()
-        if not path or not os.path.isfile(path):
+        if not path:
             return
         try:
-            with open(path, "r", encoding="utf-8") as f:
-                for line in f.readlines()[-LEDGER_KEEP:]:
-                    try:
-                        rec = json.loads(line)
-                        if rec.get("schema") == schema_fingerprint():
-                            self.ledger[rec["token"]] = rec
-                    except (ValueError, KeyError):
-                        continue                                           # a torn last line from an interrupted write must not block start-up
+            self._recover_ledger(path)
+            if not os.path.isfile(path):
+                return
+            lines = self._tail_lines(path, LEDGER_KEEP)
+            if os.path.getsize(path) > LEDGER_COMPACT_BYTES:
+                try:
+                    self._rotate_ledger(path, lines)
+                except OSError as exc:                                  # a failed rotation never blocks start-up: the oversized file is simply read again next time
+                    self.last_error = f"ledger rotation failed: {exc}"
+            fp = schema_fingerprint()
+            for line in lines:
+                try:
+                    rec = json.loads(line)
+                    if rec.get("schema") == fp:
+                        self.ledger[rec["token"]] = rec
+                except (ValueError, KeyError, AttributeError):
+                    continue                                           # a torn last line from an interrupted write must not block start-up
         except OSError as exc:
             self.last_error = f"ledger unreadable: {exc}"
 
@@ -403,6 +453,8 @@ class ChronosLearner:
             return {}
         with self.lock:
             res = self._call({"op": "flush", "name": f"chronos.{HEAD}"})
+            if (res.get("update") or {}).get("updated"):
+                self.c["updates_applied"] += 1                                        # an optimizer step taken at flush is a step like any other
             checkpoint = self._call({"op": "checkpoint", "name": f"chronos.{HEAD}", "reason": "flush"}) if self.state_dir else {"status": "disabled"}
             if checkpoint.get("status") not in ("ok", "disabled"):
                 self.last_error = f"checkpoint failed: {checkpoint.get('code')}: {checkpoint.get('message')}"
@@ -441,6 +493,8 @@ class ChronosLearner:
             return {"mode": self.mode, "available": True, "schema": LEARNING_SCHEMA, "fingerprint": schema_fingerprint(), "stateDir": self.state_dir, "live": len(self.live), "ledger": len(self.ledger), "head": head,
                     "counters": dict(c), "lastError": self.last_error,
                     # what each stage of the pipeline actually did, as separate facts (an acknowledgment is not an optimiser step)
-                    "pipeline": {"decisionsRecorded": c["answered"], "rewardEventsRecorded": c["feedback"], "episodesFinished": c["episodes_finished"], "optimizerSteps": c["updates_applied"],
+                    "pipeline": {"decisionsRecorded": c["answered"], "rewardEventsRecorded": c["feedback"], "episodesFinished": c["episodes_finished"],
+                                 # the shared service's own count of applied updates (finished games *and* flushes): there is one source of truth for optimizer steps
+                                 "optimizerSteps": s["updates"]["applied"],
                                  "parametersChanged": head["parametersChangedThisRun"], "checkpointsSaved": head["counters"].get("checkpoints_saved", 0),
                                  "checkpointsRestored": head["counters"].get("checkpoints_restored", 0)}}

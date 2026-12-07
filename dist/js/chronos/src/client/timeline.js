@@ -1,8 +1,8 @@
-/** The temporal timeline: five slots. While planning it shows the person's own moves (reorder, remove) and a "?" for the other side; after a turn it shows both
+/** The temporal timeline: one slot per move the active rules allow in a turn (five by default). While planning it shows the person's own moves (reorder, remove) and a "?" for the other side; after a turn it shows both
  *  sides' revealed moves and what became of each, and follows the playback. Past turns can be browsed. */
 import { h } from "../../../tools/web/src/dom.js";
 import { glyph } from "../../../tools/web/src/icons.js";
-import { OUTCOME_TEXT, SLOTS, SIDE_NAME, indexOf, tileName } from "./logic.js";
+import { OUTCOME_TEXT, SIDE_NAME, indexOf, slotCount, tileName } from "./logic.js";
 export class Timeline {
     app;
     el;
@@ -24,7 +24,8 @@ export class Timeline {
         const planning = app.canPlan;
         const record = app.playback?.record ?? (app.reviewing !== null ? app.history[app.reviewing] : app.lastRecord);
         const upto = app.playback ? app.playback.frame : Infinity;
-        for (let i = 0; i < SLOTS; i++) {
+        const total = slotCount(m.rules);
+        for (let i = 0; i < total; i++) {
             const slot = h("div", { class: "slot", attrs: { role: "listitem" } });
             slot.appendChild(h("span", { class: "n", text: String(i + 1) }));
             if (planning && app.viewer !== null) {

@@ -90,7 +90,7 @@ export class BoardModel {
     }
     commit(id, tile) {
         if (!this.app.draft.set(id, tile)) {
-            this.app.fail(new Error(`A plan has at most ${this.app.match?.rules.movesPerTurn ?? 5} moves. Remove one first.`));
+            this.app.fail(new Error(`A plan has at most ${this.app.match?.rules.movesPerTurn ?? this.app.boot.rules.movesPerTurn} moves. Remove one first.`));
             return;
         }
         this.app.selected = null;

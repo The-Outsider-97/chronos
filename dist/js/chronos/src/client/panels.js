@@ -5,6 +5,7 @@ import { glyph } from "../../../tools/web/src/icons.js";
 import { openDialog, saveBlob, toast } from "../../../tools/web/src/ui.js";
 import { api } from "./api.js";
 import { newGameDialog } from "./dialogs.js";
+import { planRows, searchRows } from "./search-view.js";
 import { KIND_LABEL, KIND_REACH, KIND_VALUE, SIDE_NAME, describeMove, reasonText } from "./logic.js";
 import { BOARD_STYLES } from "./model3d.js";
 const pct = (v, digits = 0) => (v === undefined || !Number.isFinite(v) ? "–" : `${(v * 100).toFixed(digits)}%`);
@@ -63,7 +64,7 @@ export function logLines(app) {
         if (rec.points)
             out.push(`  Core points ${rec.points[0]}–${rec.points[1]}`);
         if (rec.outcome && rec.outcome.kind !== "mutual")
-            out.push(`  → ${rec.outcome.kind === "draw" ? "Draw" : `${SIDE_NAME[(rec.outcome.winner ?? 0)]} wins`}: ${reasonText(rec.outcome.reason)}`);
+            out.push(`  → ${rec.outcome.kind === "draw" ? "Draw" : `${SIDE_NAME[(rec.outcome.winner ?? 0)]} wins`}: ${reasonText(rec.outcome.reason, app.match?.rules.winPoints)}`);
     }
     return out;
 }
@@ -75,7 +76,7 @@ export function renderControls(app, root) {
         : app.playback.record.slots[app.playback.frame - 1]) : (app.reviewing !== null ? app.history[app.reviewing] : m?.board);
     if (endgame?.alternativeVictory) {
         const potential = endgame.scoringPotential;
-        blocks.push(h("section", { class: "card flat", attrs: { role: "status" } }, h("h3", { text: "First core-point lead wins" }), h("p", { class: "small", text: `At least one side cannot reach ${m?.rules.winPoints ?? 5} points with its remaining material.` +
+        blocks.push(h("section", { class: "card flat", attrs: { role: "status" } }, h("h3", { text: "First core-point lead wins" }), h("p", { class: "small", text: `At least one side cannot reach ${m?.rules.winPoints ?? app.boot.rules.winPoints} points with its remaining material.` +
                 (potential ? ` Maximum scoring potential: P1 ${potential[0]}, P2 ${potential[1]}.` : "") +
                 " Equal core points keep the game going. Strategos elimination still takes precedence." })));
     }
@@ -90,7 +91,7 @@ export function renderControls(app, root) {
         if (item)
             actions.append(item); };
     if (m && app.human && m.phase !== "over") {
-        const need = app.viewer !== null ? m.required[app.viewer] : { min: 1, max: 5 };
+        const need = app.viewer !== null ? m.required[app.viewer] : { min: 1, max: m?.rules.movesPerTurn ?? app.boot.rules.movesPerTurn };
         const ready = app.draft.length >= need.min && app.draft.length <= need.max;
         blocks.push(h("section", { class: "card flat" }, h("h3", { class: "cap-title", text: "Your plan" }), h("p", { class: "small", text: app.myPlanSent ? "Plan locked in. Waiting for the turn to be played." : `${app.draft.length} of ${need.max} moves${need.min > 1 ? ` · every piece must move (${need.min})` : ""}. Moves are played in slot order; the other side's plan stays hidden until the turn is played.` }), actions));
         add(h("button", { class: "btn primary", type: "button", text: "Lock in plan", disabled: !app.canPlan || !ready, on: { click: () => void app.sendPlan() } }), h("button", { class: "btn", type: "button", text: "Clear", disabled: !app.canPlan || app.draft.length === 0, on: { click: () => { app.draft.clear(); app.selected = null; app.changed(); } } }), h("button", { class: "btn", type: "button", text: "Ask SLAI for advice", disabled: !app.canPlan || !app.boot.slai.available, on: { click: () => void app.askAdvice() } }), app.advice ? h("button", { class: "btn", type: "button", text: "Use that plan", disabled: !app.canPlan, on: { click: () => app.useAdvice() } }) : null, h("button", { class: "btn danger", type: "button", text: "Resign", disabled: app.busy || app.playing, on: { click: () => confirmResign(app) } }));
@@ -171,15 +172,9 @@ function explanationCard(app, e, title) {
         ])));
     }
     if (e.search)
-        card.append(h("div", { class: "block" }, h("h4", { text: "Search" }), kv([
-            ["Simulated", `${e.search.simulations} games against ${e.search.samples} likely opponent plans${e.search.truncated ? " (time-boxed)" : ""}`],
-            ["Safe value", num(e.search.securityLevel)], ["Equilibrium weight λ", num(e.search.lambda)], ["Overridden learner", e.search.overridden ? "yes, the search disagreed" : "no"]
-        ])));
+        card.append(h("div", { class: "block" }, h("h4", { text: "Search (a sample of the opponent's possible plans)" }), kv(searchRows(e.search))));
     if (e.plan)
-        card.append(h("div", { class: "block" }, h("h4", { text: "Chosen plan" }), kv([
-            ["Value", num(e.plan.value)], ["Worst quarter", num(e.plan.worstQuarter)], ["Strategos risk", pct(e.plan.strategosRisk)],
-            ["Win / lose chance", `${pct(e.plan.winChance)} / ${pct(e.plan.loseChance)}`], ["Moves", String(e.plan.moves)]
-        ])));
+        card.append(h("div", { class: "block" }, h("h4", { text: "Chosen plan" }), kv(planRows(e.plan))));
     if (e.alternatives?.length)
         card.append(h("div", { class: "block" }, h("h4", { text: "Alternatives weighed" }), h("table", { class: "mini-table" }, h("thead", {}, h("tr", {}, ["Style", "Value", "Worst", "Risk"].map((t) => h("th", { text: t })))), h("tbody", {}, e.alternatives.slice(0, 5).map((a) => h("tr", {}, h("td", { text: label(a.style) }), h("td", { text: num(a.value) }), h("td", { text: num(a.worst) }), h("td", { text: pct(a.risk) })))))));
     if (e.risk)

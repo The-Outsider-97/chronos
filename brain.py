@@ -27,7 +27,7 @@ from .heur import Ctx, STYLES, STYLE_LABELS, plan_stats, situation, situation_ta
 from .knowledge import KnowledgeStoreError, TacticStore
 from .learner import ChronosLearner, feature_vector
 from .match import Match, tile_name
-from .opponent import OpponentModel
+from .opponent import InvalidModel, OpponentModel
 from .rules import Move, State
 from .search import SearchResult, choose, run_search
 
@@ -37,6 +37,7 @@ TACTIC_SCALE = 1.5
 
 @dataclass
 class BrainConfig:
+    opponent_learning: str = "persist"       # "persist": models learn and are saved; "session": they learn in memory and are never saved; "off": frozen, never updated
     think_ms: int = 1200
     samples: int = 28
     per_style: int = 5
@@ -47,19 +48,37 @@ class BrainConfig:
     risk_budget_s: float = 0.4
 
 
-class ModelBook:
-    """The opponent models, kept per kind of opponent and saved after every change through ``save``."""
+OPPONENT_LEARNING = ("persist", "session", "off")
 
-    def __init__(self, load: Callable[[str], dict[str, Any] | None], save: Callable[[str, dict[str, Any]], None]) -> None:
-        self._load, self._save = load, save
+
+class ModelBook:
+    """The opponent models, kept per kind of opponent and saved after every change through ``save``.
+
+    A saved model that fails validation (``opponent.InvalidModel``) or whose document cannot be read is never used: ``quarantine`` (when given) moves the record
+    aside, a fresh model starts, and the recovery is reported in ``recovered`` (key -> reason) so the application can say so."""
+
+    def __init__(self, load: Callable[[str], dict[str, Any] | None], save: Callable[[str, dict[str, Any]], None],
+                 quarantine: Callable[[str, str], Any] | None = None) -> None:
+        self._load, self._save, self._quarantine = load, save, quarantine
         self.models: dict[str, OpponentModel] = {}
+        self.recovered: dict[str, str] = {}
         self.lock = threading.RLock()
 
     def get(self, key: str) -> OpponentModel:
         with self.lock:
             m = self.models.get(key)
             if m is None:
-                m = self.models[key] = OpponentModel(key, self._load(key))
+                doc = self._load(key)
+                try:
+                    if doc is not None and "corrupt" in doc and "schema" not in doc:
+                        raise InvalidModel(str(doc["corrupt"]))
+                    m = OpponentModel(key, doc)
+                except InvalidModel as exc:
+                    self.recovered[key] = str(exc)
+                    if self._quarantine is not None:
+                        self._quarantine(key, str(exc))
+                    m = OpponentModel(key)
+                self.models[key] = m
             return m
 
     def save(self, key: str) -> None:
@@ -81,6 +100,8 @@ class SlaiBrain:
     def __init__(self, bridge: SlaiBridge, learner: ChronosLearner, tactics: TacticStore, book: ModelBook, config: BrainConfig | None = None, seed: int = 0) -> None:
         self.bridge, self.learner, self.tactics, self.book = bridge, learner, tactics, book
         self.config = config or BrainConfig()
+        if self.config.opponent_learning not in OPPONENT_LEARNING:
+            raise ValueError(f"opponent_learning is one of {OPPONENT_LEARNING}")
         self.rng = random.Random(seed)
         self.lock = threading.RLock()
         self.stats = {"decisions": 0, "overrides": 0, "vetoes": 0, "tactic_hits": 0, "masked": 0, "lite_knowledge": 0, "timeouts": 0}
@@ -181,9 +202,13 @@ class SlaiBrain:
             "styleValues": {s: round(v, 3) for s, v in style_value.items()}, "opponent": {**model.view(), "key": key_opp}, "search": {
                 "samples": result.samples, "simulations": result.sims, "candidates": len(result.candidates), "securityLevel": round(result.security, 3),
                 "lambda": info["lambda"], "probability": info["probability"], "overridden": info["overridden"], "truncated": result.truncated,
-                "cacheHits": result.cache_hits, "evaluations": result.evaluations, "exhaustiveOpponent": result.exhaustive_opponent},
+                "cacheHits": result.cache_hits, "evaluations": result.evaluations, "exhaustiveOpponent": result.exhaustive_opponent,
+                # what the numbers are made of: a restricted matrix game over sampled opponent plans, not the whole game (the panel labels them so)
+                "columns": result.samples, "stratifiedColumns": result.stratified_columns, "securityUpperBound": None if result.security_upper is None else round(result.security_upper, 3),
+                "primalDualGap": None if result.gap is None else round(result.gap, 3), "finalWorstCase": info.get("worstCase"), "degenerate": info.get("degenerate", False)},
             "plan": {"value": round(final.mean, 3), "worstQuarter": round(final.worst, 3), "strategosRisk": round(final.risk, 3), "winChance": round(final.win, 3),
-                     "loseChance": round(final.lose, 3), "moves": len(final.plan)},
+                     "loseChance": round(final.lose, 3), "moves": len(final.plan), "worstColumn": round(min(final.row), 3) if final.row else None,
+                     "sampledColumns": len(final.row)},
             "risk": risk_note, "alternatives": [{"style": c.style, "value": round(c.mean, 3), "worst": round(c.worst, 3), "risk": round(c.risk, 3), "moves": len(c.plan)} for c in top],
         }
         self.last = explanation
@@ -199,7 +224,7 @@ class SlaiBrain:
     # ------------------------------------------------------------------------------------------------------------------ learning from what was revealed
     def observe(self, match: Match, record: dict[str, Any]) -> None:
         """A turn has been resolved: every SLAI seat reads what its opponent really played."""
-        if self.learner.mode == "off" or (not record.get("slots") and not record.get("plans")):
+        if self.learner.mode == "off" or self.config.opponent_learning == "off" or (not record.get("slots") and not record.get("plans")):
             return
         rules = match.rules
         before = state_of(record, rules)
@@ -212,7 +237,8 @@ class SlaiBrain:
             plan = [(R.piece_from_id(m["piece"]), m["to"][0] * rules.size + m["to"][1]) for m in record["plans"][foe]]
             model = self.book.get(opponent_key(match, side))
             style = model.observe(before, foe, plan)
-            self.book.save(opponent_key(match, side))
+            if self.config.opponent_learning == "persist":
+                self.book.save(opponent_key(match, side))
             record.setdefault("reads", {})[str(side)] = {"opponentStyle": style, "stats": {k: round(v, 3) for k, v in plan_stats(before, foe, plan).items()}}
 
     def finish(self, match: Match) -> dict[str, Any]:
@@ -224,9 +250,10 @@ class SlaiBrain:
                 continue
             out[str(side)] = self.learner.finish((match.id, side), winner)
             key = opponent_key(match, side)
-            if self.learner.mode != "off" and out[str(side)].get("status") == "finished":
+            if self.learner.mode != "off" and self.config.opponent_learning != "off" and out[str(side)].get("status") == "finished":
                 self.book.get(key).end_game()
-                self.book.save(key)
+                if self.config.opponent_learning == "persist":
+                    self.book.save(key)
         self.bridge.flush()
         return out
 
@@ -240,4 +267,5 @@ class SlaiBrain:
         return {"stats": dict(self.stats), "config": {"thinkMs": self.config.think_ms, "samples": self.config.samples, "perStyle": self.config.per_style,
                                                       "styleBonus": self.config.style_bonus}, "last": self.last, "tactics": self.tactics.status(), "learning": self.learner.status(),
                 "agents": self.bridge.status(), "styles": [{"key": s, "label": STYLE_LABELS[s]} for s in STYLES],
-                "models": {k: m.view() for k, m in self.book.models.items()}}
+                "models": {k: m.view() for k, m in self.book.models.items()}, "opponentLearning": self.config.opponent_learning,
+                "modelsRecovered": dict(self.book.recovered)}
