@@ -41,6 +41,7 @@ class Candidate:
     win: float = 0.0                                            # share of columns in which this plan wins the game outright
     lose: float = 0.0
     score: float = 0.0                                          # what the final choice ranks by
+    note: str = ""                                              # why this candidate carries a style it was not built in (an emergency tactic), else empty
 
 
 @dataclass
@@ -55,6 +56,10 @@ class SearchResult:
     cache_hits: int = 0
     evaluations: int = 0
     exhaustive_opponent: bool = False
+    security_upper: float | None = None                         # the dual bound of the restricted matrix game: no row mix can guarantee more than this against these columns
+    gap: float | None = None                                    # ``security_upper - security``: how far the fictitious-play mix may be from the restricted game's value
+    allowed: tuple[str, ...] = ()                               # the styles the caller supplied: every candidate's style is one of them
+    stratified_columns: int = 0                                 # opponent columns built as one deterministic plan per style (coverage); the rest are sampled from the model
 
 
 def simulate(state: State, side: int, plan: Sequence[Move], foe_plan: Sequence[Move], *, evaluation_cache: dict[tuple[Any, ...], float] | None = None) -> tuple[float, bool, int]:
@@ -87,15 +92,17 @@ def simulate(state: State, side: int, plan: Sequence[Move], foe_plan: Sequence[M
     return value, lost, 0
 
 
-def solve_mix(rows: list[list[float]], iters: int = 160) -> tuple[list[float], float]:
+def solve_mix_bounds(rows: list[list[float]], iters: int = 160) -> tuple[list[float], float, float]:
     """An approximate maximin mixed strategy for the row player of the matrix game ``rows`` (fictitious play: the column player plays a best response to the
-    mix so far). Returns (mix over rows, security level = worst column against the mix)."""
+    mix so far). Returns (mix over rows, lower bound = security level = worst column against the mix, upper bound = best row against the column player's
+    empirical mix). The value of the restricted game lies between the two bounds; their difference is the primal-dual gap."""
     n, m = len(rows), len(rows[0]) if rows else 0
     if n == 0 or m == 0:
-        return [], 0.0
+        return [], 0.0, 0.0
     if np is not None:
         a = np.asarray(rows, dtype=float)
         counts = np.zeros(n)
+        col_counts = np.zeros(m)
         col_totals = np.zeros(m)
         row_totals = np.zeros(n)
         i = int(np.argmax(a.mean(axis=1)))
@@ -103,11 +110,14 @@ def solve_mix(rows: list[list[float]], iters: int = 160) -> tuple[list[float], f
             counts[i] += 1
             col_totals += a[i]
             j = int(np.argmin(col_totals))
+            col_counts[j] += 1
             row_totals += a[:, j]
             i = int(np.argmax(row_totals))
         mix = counts / counts.sum()
-        return mix.tolist(), float((mix @ a).min())
+        y = col_counts / col_counts.sum()
+        return mix.tolist(), float((mix @ a).min()), float((a @ y).max())
     counts_l = [0.0] * n
+    col_c = [0.0] * m
     col_t = [0.0] * m
     row_t = [0.0] * n
     i = max(range(n), key=lambda r: sum(rows[r]))
@@ -116,23 +126,46 @@ def solve_mix(rows: list[list[float]], iters: int = 160) -> tuple[list[float], f
         for j in range(m):
             col_t[j] += rows[i][j]
         j = min(range(m), key=col_t.__getitem__)
+        col_c[j] += 1
         for r in range(n):
             row_t[r] += rows[r][j]
         i = max(range(n), key=row_t.__getitem__)
     total = sum(counts_l)
     mix_l = [c / total for c in counts_l]
-    return mix_l, min(sum(mix_l[r] * rows[r][j] for r in range(n)) for j in range(m))
+    y_l = [c / sum(col_c) for c in col_c]
+    return (mix_l, min(sum(mix_l[r] * rows[r][j] for r in range(n)) for j in range(m)),
+            max(sum(rows[r][j] * y_l[j] for j in range(m)) for r in range(n)))
+
+
+def solve_mix(rows: list[list[float]], iters: int = 160) -> tuple[list[float], float]:
+    """(mix over rows, security level): see ``solve_mix_bounds``."""
+    mix, lower, _ = solve_mix_bounds(rows, iters)
+    return mix, lower
+
+
+def _allowed_label(label: str, styles: Sequence[str]) -> tuple[str, str]:
+    """The style a candidate may carry. ``label`` is the style it was built in; when the caller did not allow that style the candidate keeps the first allowed
+    style and a note says what it really is (an emergency tactic stays available without escaping the supplied set)."""
+    if label in styles:
+        return label, ""
+    return styles[0], f"built as {label}"
 
 
 def make_candidates(ctx: Ctx, styles: Sequence[str], per_style: int, rng: random.Random) -> list[Candidate]:
+    """Candidate plans, every one carrying a style from ``styles``. Emergency tactics (an immediate win, a forced first move) are built in their natural style and
+    relabelled with ``Candidate.note`` when that style is not allowed; the quiet ``probe`` option exists only when ``probe`` is allowed."""
+    if not styles:
+        raise ValueError("make_candidates needs at least one allowed style")
+    styles = [s for s in STYLES if s in styles] or list(styles)
     seen: set[tuple[Move, ...]] = set()
     out: list[Candidate] = []
 
-    def add(plan: list[Move], style: str) -> None:
+    def add(plan: list[Move], style: str, *, tactic: bool = False) -> None:
         key = tuple(plan)
         if plan and key not in seen:
             seen.add(key)
-            out.append(Candidate(plan, style, key))
+            label, note = _allowed_label(style, styles) if tactic else (style, "")
+            out.append(Candidate(plan, label, key, note=note))
 
     # Give every feasible style a deterministic candidate before spending budget on noisy variants.
     for k in range(max(1, per_style)):
@@ -155,14 +188,15 @@ def make_candidates(ctx: Ctx, styles: Sequence[str], per_style: int, rng: random
                 # With five or more pieces a single move is legal, and wins earlier than an
                 # otherwise impressive five-slot sequence. Below five, all pieces still move.
                 tail = [mv for mv in base if mv[0] != piece] if len(ctx.alive) < ctx.rules.moves_per_turn else []
-                add([(piece, dst)] + tail, "hunt" if end.reason == "strategos" else "core_rush")
+                add([(piece, dst)] + tail, "hunt" if end.reason == "strategos" else "core_rush", tactic=True)
     # In low-material positions every piece must move. Enumerating its first move keeps decisive
     # one-slot scoring/escape opportunities out of the noise lottery, without expanding whole plans.
     if len(ctx.alive) < ctx.rules.moves_per_turn:
         for piece in ctx.alive:
             for dst in ctx.dests[piece]:
-                add([(piece, dst)] + [mv for mv in base if mv[0] != piece], "core_rush")
-    add(random_plan(ctx.state, ctx.side, rng, 1), "probe")                          # always a quiet option on the table
+                add([(piece, dst)] + [mv for mv in base if mv[0] != piece], "core_rush", tactic=True)
+    if "probe" in styles:
+        add(random_plan(ctx.state, ctx.side, rng, 1), "probe")                      # a quiet option on the table whenever the caller allows probing
     return out
 
 
@@ -173,7 +207,7 @@ def reorder_variants(c: Candidate, rng: random.Random, n: int) -> list[Candidate
         plan = c.plan[:]
         rng.shuffle(plan)
         if tuple(plan) != c.key:
-            out.append(Candidate(plan, c.style, tuple(plan)))
+            out.append(Candidate(plan, c.style, tuple(plan), note=c.note))
     return out
 
 
@@ -193,6 +227,12 @@ def small_plan_space(state: State, side: int, limit: int = 64) -> list[list[Move
 
 def run_search(state: State, side: int, model: OpponentModel, styles: Sequence[str], rng: random.Random, *, per_style: int = 4, samples: int = 20,
                time_limit_s: float = 1.2, reorder_top: int = 3) -> SearchResult:
+    if not styles:
+        raise ValueError("run_search needs at least one allowed style")
+    allowed = tuple(s for s in STYLES if s in styles)
+    if not allowed:
+        raise ValueError(f"unknown styles {list(styles)!r}")
+    styles = allowed
     t0 = time.perf_counter()
     deadline = t0 + time_limit_s
     ctx, foe_ctx = Ctx(state, side), Ctx(state, 1 - side)
@@ -252,36 +292,66 @@ def run_search(state: State, side: int, model: OpponentModel, styles: Sequence[s
     evaluate_all(extra)
     done = [c for c in done + extra if c.row]
     if not done:                                                                    # out of time before one candidate was valued: a plain plan is still a plan
-        plan = build_plan(ctx, "core_hold", rng, noise=0.0)
-        done = [Candidate(plan, "core_hold", tuple(plan), [0.0], 0.0, 0.0)]
-    mix, security = solve_mix([c.row for c in done]) if len(done[0].row) == len(cols) and len(done) > 1 else ([1.0] * len(done), done[0].worst)
-    return SearchResult(done, len(cols), sims, (time.perf_counter() - t0) * 1000.0, mix, security, truncated, cache_hits, len(evaluation_cache), complete is not None)
+        style = "core_hold" if "core_hold" in allowed else allowed[0]                 # a legal fallback from the feasible styles, never one outside them
+        plan = build_plan(ctx, style, rng, noise=0.0)
+        done = [Candidate(plan, style, tuple(plan), [0.0], 0.0, 0.0, note="no candidate was valued before the time limit")]
+    upper: float | None = None
+    if len(done[0].row) == len(cols) and len(done) > 1:
+        mix, security, upper = solve_mix_bounds([c.row for c in done])
+    else:
+        mix, security = [1.0] * len(done), done[0].worst
+    return SearchResult(done, len(cols), sims, (time.perf_counter() - t0) * 1000.0, mix, security, truncated, cache_hits, len(evaluation_cache), complete is not None,
+                        security_upper=upper, gap=None if upper is None else max(0.0, upper - security), allowed=allowed, stratified_columns=0 if complete is not None else coverage)
 
 
 def choose(result: SearchResult, rng: random.Random, *, confidence: float, chosen_style: str | None, style_bonus: float, temperature: float = 0.06,
            override_margin: float = 0.12) -> tuple[Candidate, dict[str, Any]]:
     """The final plan: a draw from ``(1-λ)·softmax(value) + λ·equilibrium mix`` where λ falls as the opponent model gains confidence. Plans in the style the
-    learner chose get a bonus, unless that would mean playing one worse than the best by more than ``override_margin`` (then the best style plays: the guardrail)."""
+    learner chose get a bonus, unless that would mean playing one worse than the best by more than ``override_margin`` (then the best style plays: the guardrail).
+
+    The softmax runs over the *eligible* candidates only, with the largest eligible score subtracted, so the best eligible plan always has weight 1 and the
+    normalisation cannot underflow however small the temperature. A candidate whose values are not finite is never eligible; when nothing finite remains, or the
+    distribution is degenerate, the choice is the best finite candidate (``info['degenerate']``)."""
     cands = result.candidates
-    sampled_wins = [i for i, c in enumerate(cands) if c.win == 1.0]
-    sampled_safe = [i for i, c in enumerate(cands) if c.lose == 0.0]
-    eligible = set(sampled_wins or sampled_safe or range(len(cands)))
+    if not cands:
+        raise ValueError("choose needs at least one candidate")
+    if isinstance(temperature, bool) or not isinstance(temperature, (int, float)) or not math.isfinite(float(temperature)) or temperature <= 0.0:
+        raise ValueError(f"temperature must be a positive finite number, got {temperature!r}")
+    if len(result.mix) != len(cands):
+        raise ValueError("the equilibrium mix does not match the candidates")
+    finite = [i for i, c in enumerate(cands) if math.isfinite(c.mean) and math.isfinite(c.worst)]
+    if not finite:
+        return cands[0], {"lambda": 0.0, "probability": 1.0, "overridden": False, "bestValue": 0.0, "degenerate": True, "worstCase": None}
+    sampled_wins = [i for i in finite if cands[i].win == 1.0]
+    sampled_safe = [i for i in finite if cands[i].lose == 0.0]
+    eligible = set(sampled_wins or sampled_safe or finite)
     lam = min(0.8, max(0.15, 0.7 * (1.0 - confidence) + 0.15))
-    best_value = max(c.mean for c in cands)
+    best_value = max(cands[i].mean for i in finite)
     overridden = False
     bonus_ok = True
     if chosen_style is not None:
-        in_style = [c for c in cands if c.style == chosen_style]
+        in_style = [c for c in cands if c.style == chosen_style and math.isfinite(c.mean)]
         if not in_style or max(c.mean for c in in_style) < best_value - override_margin:
             bonus_ok = False
             overridden = True
-    for c in cands:
+    for i in finite:
+        c = cands[i]
         c.score = 0.75 * c.mean + 0.25 * c.worst + (style_bonus if bonus_ok and c.style == chosen_style else 0.0)
-    top = max(c.score for c in cands)
-    exp = [math.exp((c.score - top) / max(1e-6, temperature)) if i in eligible else 0.0 for i, c in enumerate(cands)]
+    top = max(cands[i].score for i in eligible)                                   # the largest *eligible* score: ineligible plans must not set the scale
+    exp = [math.exp(max(-745.0, (cands[i].score - top) / temperature)) if i in eligible else 0.0 for i in range(len(cands))]
     z = sum(exp)
-    p = [(1.0 - lam) * e / z + (lam * m if i in eligible else 0.0) for i, (e, m) in enumerate(zip(exp, result.mix))]
+    mix_ok = all(math.isfinite(m) and m >= 0.0 for m in result.mix)
+    p = [(1.0 - lam) * e / z + (lam * m if (i in eligible and mix_ok) else 0.0) for i, (e, m) in enumerate(zip(exp, result.mix))] if z > 0.0 else []
     total = sum(p)
-    p = [x / total for x in p]
-    pick = rng.choices(range(len(cands)), p)[0]
-    return cands[pick], {"lambda": round(lam, 3), "probability": round(p[pick], 4), "overridden": overridden, "bestValue": round(best_value, 4)}
+    degenerate = not p or not math.isfinite(total) or total <= 0.0
+    if degenerate:
+        pick = max(eligible, key=lambda i: cands[i].score)
+        p = [1.0 if i == pick else 0.0 for i in range(len(cands))]
+    else:
+        p = [x / total for x in p]
+        pick = rng.choices(range(len(cands)), p)[0]
+    rows = [c.row for c in cands]
+    worst = (min(sum(p[i] * rows[i][j] for i in range(len(cands))) for j in range(len(rows[0])))
+             if rows[0] and all(len(r) == len(rows[0]) for r in rows) else None)
+    return cands[pick], {"lambda": round(lam, 3), "probability": round(p[pick], 4), "overridden": overridden, "bestValue": round(best_value, 4),
+                         "degenerate": degenerate, "worstCase": None if worst is None else round(worst, 4)}

@@ -1,8 +1,9 @@
 # Chronos: Clash of Wills
 
-A simultaneous-move strategy game on a 9 × 9 board (11 × 11 and 13 × 13 also available), rewritten on the current SLAI. Both sides secretly plan up to five moves;
-the moves then play out slot by slot, so pieces can clash, block and swap. Win by eliminating the enemy **Strategos**, holding **five core points**, or taking the first
-core-point lead once either side's remaining scoring potential is below five. Tied points keep play going.
+A simultaneous-move strategy game on a 9 × 9 board (11 × 11 and 13 × 13 also available), rewritten on the current SLAI. Both sides secretly plan up to five moves
+(`moves_per_turn`, 1 to 9); the moves then play out slot by slot, so pieces can clash, block and swap. Win by eliminating the enemy **Strategos**, holding **five core
+points** (`win_points`), or taking the first core-point lead once either side's remaining scoring potential is below the target. Tied points keep play going. The client
+shows as many slots as the active rules allow and names the active target in its result texts.
 
 * **Player v. SLAI**: you against a player that searches, mixes its play and can learn from completed games when **Train** is enabled.
 * **NPC v. SLAI**: watch SLAI take on a Rookie, Regular or Veteran, a turn at a time or to the end.
@@ -69,7 +70,9 @@ geometry tool: every tile is a named box (`A1` ... ) carrying `chronos:*` metada
 
 * [docs/RULES.md](docs/RULES.md): the rules as implemented, and every place where the printed sheet was unclear and what was decided.
 * [docs/SLAI.md](docs/SLAI.md): how the SLAI player decides and learns, what is reused from SLAI, and how it reports what really ran.
-* [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md): pinned revisions, measured results, verification limits and adoption requirements.
+* [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md): what the audit found, what was changed, what is verified and what is not.
+* [docs/EVALUATION.md](docs/EVALUATION.md): the protocol for the two open questions (is the learned policy stronger; does a clean release verify), with the tooling for each.
+* [docs/CLASSIFIER_CALIBRATION.md](docs/CLASSIFIER_CALIBRATION.md): what the plan classifier's `probe` reading means and what its calibration does and does not show.
 
 Headless training and frozen evaluation reuse the live match, brain, learning service and checkpoint manager. Use an isolated output directory:
 
@@ -77,6 +80,11 @@ Headless training and frozen evaluation reuse the live match, brain, learning se
 python -m applications.chronos.training --data-dir tmp/chronos-experiment --mode train --games 48 --curriculum
 python -m applications.chronos.training --data-dir tmp/chronos-experiment --mode evaluate --games 48 --seed 811791 --namespace heldout
 ```
+
+Evaluation is frozen by default: the policy **and** the opponent models stay as they were (`--opponent-adaptation frozen`); `session` lets the opponent models adapt in
+memory only; `persist` is for training. Each `--namespace` and mode keeps its own opponent-model store, so runs cannot influence one another. Scores are reported with an
+interval over matched **pairs**, and `--reference-report` compares two matched frozen evaluations by their paired difference (nothing is classified below 8 pairs). Plan a
+sample size first with `python -m applications.chronos.stats --sd <pilot sd> --margin <difference worth detecting>`.
 
 SLAI's external-learning dispatcher must forward `schema_fingerprint` to `ExternalLearningConfig`. Chronos refuses to enable learning if that binding is absent,
 and reports the reason while search remains functional. `--memory-policy` explicitly runs a disposable experiment without checkpoint persistence; it does not validate
@@ -91,11 +99,12 @@ durable training. Self-play uses two SLAI seats in the headless runner; the inte
 | `heur.py`, `npc.py` | Styles of play, plan building, evaluation; the scripted opponents. |
 | `opponent.py`, `search.py` | The opponent model; the matrix-game search. |
 | `brain.py`, `bridge.py`, `learner.py`, `knowledge.py` | The SLAI player and its connections to SLAI. |
-| `app.py`, `routes.py`, `store.py`, `preferences.py`, `startup.py` | Server, API, storage, settings, `--check`. |
+| `app.py`, `routes.py`, `store.py`, `preferences.py`, `startup.py` | Server, API, storage (a saved game or opponent model that cannot be restored is moved aside, never deleted), settings, `--check`. |
+| `seeds.py`, `stats.py`, `training.py`, `benchmarks.py`, `calibrate_classifier.py` | Per-decision random streams, matched-pair statistics, headless training and frozen evaluation, the archived search benchmark, the classifier calibration. |
 | `models3d.py`, `model3d.py`, `assets/models/` | The board and pieces as `.sgeo` (generator, loader/flattener, the files). |
 | `data/tactics.json` | The governed tactics library. |
 | `src/client/` | The strict-TypeScript web client (`chronos.css`, `index.html`). `board.ts` is the flat board, `board3d.ts` + `scene3d.ts` + `camera3d.ts` the WebGL one; `board-model.ts` is the logic both share. |
-| `tests/`, `tests_ts/` | Python tests (rules, match, SLAI player, the HTTP API, storage, the 3D models) and the client's logic and camera tests. |
+| `tests/`, `tests_ts/` | Python tests (rules, match, SLAI player, the HTTP API, storage, statistics, the audit regressions, the 3D models) and the client's logic, camera and wording tests. |
 
 ## Tests
 

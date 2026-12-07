@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from ..tools.database import Database, Migration
+from . import rules as R
 from .match import Match
 from .rules import RULES_VERSION
 
@@ -21,6 +22,9 @@ MIGRATIONS = (
         "phase TEXT NOT NULL, winner INTEGER, reason TEXT, turns INTEGER NOT NULL, size INTEGER NOT NULL, points0 INTEGER NOT NULL, points1 INTEGER NOT NULL, doc TEXT NOT NULL)",
         "CREATE INDEX matches_updated ON matches (updated DESC)",
         "CREATE TABLE opponents (key TEXT PRIMARY KEY, doc TEXT NOT NULL, updated REAL NOT NULL)",
+    )),
+    Migration(2, "quarantine for documents that failed validation", (
+        "CREATE TABLE quarantine (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, key TEXT NOT NULL, reason TEXT NOT NULL, doc TEXT NOT NULL, at REAL NOT NULL)",
     )),
 )
 
@@ -43,8 +47,30 @@ class Store:
                          len(m.history), m.rules.size, p[0], p[1], json.dumps(m.to_json(), separators=(",", ":"))))
 
     def load_match(self, match_id: str) -> Match | None:
+        """The saved game, or ``None``. A document that is not valid JSON or fails ``Match.from_json``'s validation raises ``RuleError("corrupt_save")``; the row is
+        left where it is until :meth:`quarantine_match` moves it aside (a read never changes data)."""
         row = self.db.row("SELECT doc FROM matches WHERE id = ?", (match_id,))
-        return None if row is None else Match.from_json(json.loads(row["doc"]))
+        if row is None:
+            return None
+        try:
+            data = json.loads(row["doc"])
+        except ValueError as exc:
+            raise R.RuleError("corrupt_save", f"This saved game cannot be restored: it is not valid JSON ({exc}).") from exc
+        return Match.from_json(data)
+
+    def quarantine_match(self, match_id: str, reason: str) -> bool:
+        """Move a saved game that cannot be restored out of the games table, keeping its document and the reason (nothing is deleted)."""
+        with self.db.transaction():
+            row = self.db.row("SELECT doc FROM matches WHERE id = ?", (match_id,))
+            if row is None:
+                return False
+            self.db.execute("INSERT INTO quarantine (kind, key, reason, doc, at) VALUES ('match', ?, ?, ?, ?)", (match_id, reason[:500], row["doc"], time.time()))
+            self.db.execute("DELETE FROM matches WHERE id = ?", (match_id,))
+        return True
+
+    def quarantined(self, kind: str | None = None) -> list[dict[str, Any]]:
+        sql, args = ("SELECT id, kind, key, reason, at FROM quarantine ORDER BY id", ()) if kind is None else ("SELECT id, kind, key, reason, at FROM quarantine WHERE kind = ? ORDER BY id", (kind,))
+        return self.db.rows(sql, args)
 
     def delete_match(self, match_id: str) -> bool:
         cur = self.db.execute("DELETE FROM matches WHERE id = ?", (match_id,))
@@ -55,8 +81,10 @@ class Store:
         return [{"id": r["id"], "mode": r["mode"], "seats": [r["seat0"], r["seat1"]], "created": r["created"], "updated": r["updated"], "phase": r["phase"], "winner": r["winner"],
                  "reason": r["reason"], "turns": r["turns"], "size": r["size"], "points": [r["points0"], r["points1"]]} for r in rows]
 
-    def latest_unfinished(self) -> str | None:
-        row = self.db.row("SELECT id FROM matches WHERE phase != 'over' AND json_extract(doc, '$.rulesVersion') = ? ORDER BY updated DESC LIMIT 1", (RULES_VERSION,))
+    def latest_unfinished(self, skip: tuple[str, ...] = ()) -> str | None:
+        marks = ",".join("?" for _ in skip)
+        row = self.db.row("SELECT id FROM matches WHERE phase != 'over' AND CASE WHEN json_valid(doc) THEN json_extract(doc, '$.rulesVersion') END = ?"
+                          + (f" AND id NOT IN ({marks})" if skip else "") + " ORDER BY updated DESC LIMIT 1", (RULES_VERSION, *skip))
         return None if row is None else str(row["id"])
 
     def scoreboard(self) -> dict[str, Any]:
@@ -84,14 +112,37 @@ class Store:
 
     # ------------------------------------------------------------------------------------------------------------------ opponent models
     def load_model(self, key: str) -> dict[str, Any] | None:
+        """The saved model document. Unparseable JSON is returned as ``{"corrupt": reason}`` so the caller can quarantine it and start afresh (never raises)."""
         row = self.db.row("SELECT doc FROM opponents WHERE key = ?", (key,))
-        return None if row is None else json.loads(row["doc"])
+        if row is None:
+            return None
+        try:
+            doc = json.loads(row["doc"])
+        except ValueError as exc:
+            return {"corrupt": f"not valid JSON ({exc})"}
+        return doc if isinstance(doc, dict) else {"corrupt": "the document is not an object"}
 
     def save_model(self, key: str, doc: dict[str, Any]) -> None:
         self.db.execute("INSERT OR REPLACE INTO opponents (key, doc, updated) VALUES (?, ?, ?)", (key, json.dumps(doc, separators=(",", ":")), time.time()))
 
+    def quarantine_model(self, key: str, reason: str) -> bool:
+        """Move an opponent model that failed validation aside (document and reason kept); the next load starts a fresh model."""
+        with self.db.transaction():
+            row = self.db.row("SELECT doc FROM opponents WHERE key = ?", (key,))
+            if row is None:
+                return False
+            self.db.execute("INSERT INTO quarantine (kind, key, reason, doc, at) VALUES ('opponent', ?, ?, ?, ?)", (key, reason[:500], row["doc"], time.time()))
+            self.db.execute("DELETE FROM opponents WHERE key = ?", (key,))
+        return True
+
     def models(self) -> dict[str, dict[str, Any]]:
-        return {r["key"]: json.loads(r["doc"]) for r in self.db.rows("SELECT key, doc FROM opponents")}
+        out: dict[str, dict[str, Any]] = {}
+        for r in self.db.rows("SELECT key, doc FROM opponents"):
+            try:
+                out[r["key"]] = json.loads(r["doc"])
+            except ValueError:
+                continue                                      # a torn document is reported by ``load_model`` when it is used; listing must not fail
+        return out
 
     def reset_models(self) -> None:
         self.db.execute("DELETE FROM opponents")
