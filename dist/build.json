@@ -1,6 +1,6 @@
 {
  "format": 1,
- "built": "2026-12-08T00:11:20+00:00",
+ "built": "2026-12-08T18:59:18+00:00",
  "files": {
   "chronos/src/client/api.ts": "80f4452a41526d3725578d72c638c896b51e46a41f892299631c0d521808eb15",
   "chronos/src/client/app.ts": "f50cbc344042816a9e288a939b3124e27008ec6c007ea4152fc009af850de35d",
@@ -14,12 +14,12 @@
   "chronos/src/client/logic.ts": "42410a7c1b7c3ca1c657ee9ea3629f00c73c9b95f1321b5803b5080367f08377",
   "chronos/src/client/main.ts": "1ed309afe1169050c399040847825667171cdb9528dc94f12c230142b17c7e88",
   "chronos/src/client/model3d.ts": "cd338333ebd73e987d03062346462a4f66d3c116523f335da5aff7e3c10d39d7",
-  "chronos/src/client/panels.ts": "45a92613318b54f5cc7bda7674f89bf20889a9fb1073d32c891583c82eae2461",
+  "chronos/src/client/panels.ts": "d0be1566742c3a9488712e169773d12ceb8679bb94140bdbbcae658d25c5ee71",
   "chronos/src/client/scene3d.ts": "9d08e2f707676def8c5401bfb0e69d999022029a6e733c68e3f574186867fe60",
   "chronos/src/client/search-view.ts": "73330514218700e95df9e7d7bb4c70dcfd2bb9c1d35d03615cc217f43d2afa90",
   "chronos/src/client/startup.ts": "6859f7ca42708004835c04bbabdc0be5b45b02c66a36e0fee09e6da869ca30eb",
   "chronos/src/client/timeline.ts": "73a8e417475e5d7712b99d3d217e59050e048b2d7bc664b5af99a47ba6cdb612",
-  "chronos/src/client/types.ts": "cf6c0156efbaf100b28f9aaa1ece39d8ac303895184f961219d91ffcc7741833",
+  "chronos/src/client/types.ts": "247e20c0d3ed50e8bf5c8c6a0e33cbab9d1fb1ffcf579ce41bb82fcd42004499",
   "chronos/tsconfig.build.json": "02849ba3aef67e236135e698148d7e24f6ea4bb21dc86b4243b3f9e7806faf93",
   "tools/tsconfig.json": "309bf1ceb2061eb8d4891b77e21fc980b7a58dcc1c73600ba632c7e5520cf354",
   "tools/web/src/api.js": "ffde21dd3ecc2609599536892596237645b4d1828e738e78ad447776677f3963",
