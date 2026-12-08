@@ -219,3 +219,10 @@ body[data-board="rulebook"] .piece .ring { border-color: #121212; box-shadow: 0 
 body[data-board="rulebook"] .piece.p0 .ring { background: #1f78d1; }
 body[data-board="rulebook"] .piece.p1 .ring { background: #fafafa; }
 body[data-board="rulebook"] .piece.strategos .ring { box-shadow: 0 0 0 2px #fff, 0 0 0 5px #b4161c, 0 4px 8px rgba(0, 0, 0, .5); }
+
+/* Explicit timing and pre-game deployment. */
+.slot.tactical-delay, .slot:has(.outcome-delay) { border-style: dashed; }
+.tactical-delay .token, .outcome-delay .token { border-radius: .4rem; font-size: 1.1rem; }
+.formation-editor .field { margin-block: .6rem; }
+.plan-feedback { padding: .6rem; border-inline-start: 3px solid currentColor; }
+.slots { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }

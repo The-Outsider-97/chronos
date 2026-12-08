@@ -20,7 +20,7 @@ from .rules import Move, State
 DECAY = 0.93                   # weight of a turn one turn later
 PRIOR = 0.5                    # pseudo-count per style before anything is seen
 CONFIDENCE_HALF = 8.0          # turns observed at which the model is trusted half-way
-MODEL_SCHEMA = "chronos.opponent.v2"
+MODEL_SCHEMA = "chronos.opponent.v3"
 MAX_OPENINGS = 64
 MAX_OPENING_COUNT = 20
 MAX_TILES = max(R.SIZES) ** 2
@@ -60,7 +60,17 @@ def validate_model(data: dict[str, Any]) -> dict[str, Any]:
                            "moves_mean": _number(data, "moves_mean", 0.0, float(R.PIECES_PER_SIDE), 3.5),
                            "strategos_rate": _number(data, "strategos_rate", 0.0, 1.0, 0.1), "onto_enemy_rate": _number(data, "onto_enemy_rate", 0.0, 1.0, 0.1),
                            "centre_rate": _number(data, "centre_rate", 0.0, 1.0, 0.0), "pred_hits": _count(data, "pred_hits"), "pred_total": _count(data, "pred_total"),
-                           "brier": _number(data, "brier", 0.0, 2.0, 1.0 - 1.0 / len(STYLES))}
+                           "brier": _number(data, "brier", 0.0, 2.0, 1.0 - 1.0 / len(STYLES)),
+                           "delay_rate": _number(data, "delay_rate", 0.0, 1.0, 0.1)}
+    formation_counts = data.get("formation_counts", {})
+    if not isinstance(formation_counts, dict) or set(formation_counts) - set(R.FORMATION_NAMES):
+        raise InvalidModel("invalid formation preferences")
+    out["formation_counts"] = {key: _number(formation_counts, key, 0.0, 1e9, 0.0) for key in R.FORMATION_NAMES}
+    orders = data.get("order_counts", [[0.0] * 4 for _ in range(9)])
+    if (not isinstance(orders, list) or len(orders) != 9 or any(not isinstance(row, list) or len(row) != 4 for row in orders)
+            or any(type(v) not in (int, float) or not math.isfinite(v) or v < 0 for row in orders for v in row)):
+        raise InvalidModel("invalid temporal order preferences")
+    out["order_counts"] = orders
     if out["pred_hits"] > out["pred_total"]:
         raise InvalidModel("more forecast hits than forecasts")
     openings = data.get("openings", {})
@@ -75,11 +85,15 @@ def validate_model(data: dict[str, Any]) -> dict[str, Any]:
             raise InvalidModel("an opening entry has a bad plan or count")
         moves: list[list[int]] = []
         for mv in plan:
+            if isinstance(mv, (list, tuple)) and tuple(mv) == R.DELAY:
+                moves.append(list(R.DELAY))
+                continue
             if (not isinstance(mv, (list, tuple)) or len(mv) != 2 or any(isinstance(x, bool) or not isinstance(x, int) for x in mv)
                     or not 0 <= mv[0] < R.PIECES_PER_SIDE or not 0 <= mv[1] < MAX_TILES):
                 raise InvalidModel("an opening move is not [piece 0-8, tile]")
             moves.append([mv[0], mv[1]])
-        if len({m[0] for m in moves}) != len(moves):
+        movement = R.movement_orders([tuple(m) for m in moves])
+        if len({m[0] for m in movement}) != len(movement) or moves.count(list(R.DELAY)) > 1 or moves[-1] == list(R.DELAY):
             raise InvalidModel("an opening plan moves one piece twice")
         clean_openings[key] = {"plan": moves, "count": n}
     out["openings"] = clean_openings
@@ -101,10 +115,14 @@ class OpponentModel:
         self.brier = 1.0 - 1.0 / len(STYLES)
         self.openings: dict[str, dict[str, Any]] = {}
         self.centre_rate = 0.0
+        self.delay_rate = 0.1
+        self.formation_counts = {key: 0.0 for key in R.FORMATION_NAMES}
+        self.order_counts = [[0.0] * 4 for _ in range(9)]
         if data and data.get("schema") == MODEL_SCHEMA and data.get("rules") == R.RULES_VERSION:
             ok = validate_model(data)                                      # raises InvalidModel: the caller quarantines the record and starts a fresh model
             self.counts.update(ok["counts"])
-            for key in ("turns", "games", "moves_mean", "strategos_rate", "onto_enemy_rate", "pred_hits", "pred_total", "brier", "centre_rate"):
+            for key in ("turns", "games", "moves_mean", "strategos_rate", "onto_enemy_rate", "pred_hits", "pred_total", "brier", "centre_rate",
+                        "delay_rate", "formation_counts", "order_counts"):
                 setattr(self, key, ok[key])
             self.openings = dict(list(ok["openings"].items())[-MAX_OPENINGS:])
 
@@ -127,6 +145,13 @@ class OpponentModel:
         st = plan_stats(state_before, side, plan)
         a = 0.2
         self.moves_mean += a * (st["moves"] - self.moves_mean)
+        self.delay_rate += a * (float(R.DELAY in plan) - self.delay_rate)
+        for slot, move in enumerate(plan):
+            for kind in range(4):
+                self.order_counts[slot][kind] *= DECAY
+            self.order_counts[slot][3 if R.is_delay(move) else R.kind_of(move[0])] += 1.0
+        if state_before.turn == 1:
+            self.formation_counts[state_before.formations[side]] += 1.0
         self.strategos_rate += a * (min(1.0, st["strategos"]) - self.strategos_rate)
         self.onto_enemy_rate += a * (min(1.0, st["onto_enemy"]) - self.onto_enemy_rate)
         centre = state_before.rules.mid * state_before.rules.size + state_before.rules.mid
@@ -134,7 +159,7 @@ class OpponentModel:
         if state_before.turn <= 4:
             key = self._opening_key(state_before, side)
             entry = self.openings.get(key)
-            encoded = [[p % R.PIECES_PER_SIDE, d] for p, d in plan]
+            encoded = [list(R.DELAY) if (p, d) == R.DELAY else [p % R.PIECES_PER_SIDE, d] for p, d in plan]
             if entry is not None and entry.get("plan") == encoded:
                 entry["count"] = min(MAX_OPENING_COUNT, entry["count"] + 1)
             else:
@@ -167,7 +192,7 @@ class OpponentModel:
     def features(self) -> dict[str, float]:
         d = self.distribution()
         return {"aggression": d["hunt"] + d["trade"] + d["contest"], "core_pref": d["core_rush"] + d["core_hold"], "defence": d["guard"],
-                "strategos_activity": self.strategos_rate, "confidence": self.confidence(), "predictability": 1.0 - self.entropy()}
+                "strategos_activity": self.strategos_rate, "confidence": self.confidence(), "predictability": 1.0 - self.entropy(), "delay_rate": self.delay_rate}
 
     def top_style(self) -> str:
         d = self.distribution()
@@ -178,7 +203,7 @@ class OpponentModel:
         """A plan ``side`` (the opponent) might play from ``state``: a style drawn from the model, built with that style's own noise; sometimes anything legal."""
         entry = self.openings.get(self._opening_key(state, side)) if state.turn <= 4 else None
         if entry and entry["count"] >= 3 and rng.random() < min(0.35, (entry["count"] - 2) / 20.0):
-            plan = [(side * R.PIECES_PER_SIDE + p, d) for p, d in entry["plan"]]
+            plan = [R.DELAY if (p, d) == R.DELAY else (side * R.PIECES_PER_SIDE + p, d) for p, d in entry["plan"]]
             try:
                 R.validate_plan(state, side, plan)
                 return plan
@@ -190,10 +215,27 @@ class OpponentModel:
         style = rng.choices(STYLES, [d[s] for s in STYLES])[0]
         low, high = R.required_moves(state, side)
         n = max(low, min(high, int(round(self.moves_mean + rng.choice((-1, 0, 0, 1))))))
-        return build_plan(ctx or Ctx(state, side), style, rng, moves=n)
+        plan = build_plan(ctx or Ctx(state, side), style, rng, moves=n)
+        # A learned slot-kind likelihood can reorder only independent orders: preserve dependencies
+        # in which one piece first vacates another's planned destination.
+        if self.turns >= 3 and rng.random() < 0.35:
+            remaining, ordered = plan[:], []
+            while remaining:
+                available = [mv for mv in remaining if not any(state.pos[other[0]] == mv[1] for other in remaining if other != mv)] or remaining
+                weights = [0.5 + self.order_counts[len(ordered)][R.kind_of(mv[0])] for mv in available]
+                move = rng.choices(available, weights)[0]
+                remaining.remove(move)
+                ordered.append(move)
+            plan = ordered
+        if state.rules.tactical_delays and rng.random() < self.delay_rate:
+            variants = R.delay_variants(state, side, plan)
+            if variants:
+                return rng.choices(variants, [0.5 + self.order_counts[p.index(R.DELAY)][3] for p in variants])[0]
+        return plan
 
     def to_json(self) -> dict[str, Any]:
         return {"schema": MODEL_SCHEMA, "rules": R.RULES_VERSION, "brier": self.brier, "openings": self.openings, "centre_rate": self.centre_rate,
+                "delay_rate": self.delay_rate, "formation_counts": self.formation_counts, "order_counts": self.order_counts,
                 "counts": {k: round(v, 4) for k, v in self.counts.items()}, "turns": round(self.turns, 3), "games": self.games, "moves_mean": round(self.moves_mean, 3),
                 "strategos_rate": round(self.strategos_rate, 4), "onto_enemy_rate": round(self.onto_enemy_rate, 4), "pred_hits": self.pred_hits,
                 "pred_total": self.pred_total}
@@ -203,10 +245,11 @@ class OpponentModel:
                 "distribution": {k: round(v, 3) for k, v in self.distribution().items()}, "likelyStyle": self.top_style(), "movesMean": round(self.moves_mean, 2),
                 "strategosRate": round(self.strategos_rate, 3), "forecastHits": self.pred_hits, "forecastTotal": self.pred_total,
                 "forecastBrier": round(self.brier, 4), "centreRate": round(self.centre_rate, 3), "openingPositions": len(self.openings),
+                "delayRate": round(self.delay_rate, 3), "formationCounts": dict(self.formation_counts),
                 "features": {k: round(v, 3) for k, v in self.features().items()}}
 
     @staticmethod
     def _opening_key(state: State, side: int) -> str:
         # Public position only; never a pending plan, a match object or a human identity.
-        data = (state.rules.size, state.turn, side, state.key())
+        data = (state.rules.fingerprint(), R.ACTION_SCHEMA, state.turn, side, state.key())
         return hashlib.sha256(json.dumps(data).encode()).hexdigest()[:24]

@@ -16,6 +16,11 @@ export class BoardModel {
         const m = app.match;
         if (!m)
             return [];
+        if (m.phase === "deployment")
+            return m.board.pieces.map((p) => {
+                const placement = app.formationPieces.find((f) => f.piece === p.id);
+                return placement ? { ...p, tile: indexOf(app.size, placement.to[0], placement.to[1]) } : p;
+            });
         if (app.playback)
             return piecesFrom(m, app.playback.frames[app.playback.frame] ?? app.playback.record.before);
         if (app.reviewing !== null) {
@@ -56,6 +61,8 @@ export class BoardModel {
         const frames = replay(record);
         record.slots.forEach((slot, k) => {
             for (const mv of slot.moves) {
+                if (mv.outcome === "delay")
+                    continue;
                 const from = mv.from ?? frames[k]?.[pieceIndex(mv.piece)] ?? -1;
                 if (from < 0)
                     continue;
@@ -73,11 +80,16 @@ export class BoardModel {
         const out = new Map();
         if (!sel || sel.tile < 0)
             return out;
+        if (this.app.canDeploy) {
+            for (const tile of this.app.formationCatalog?.zone ?? [])
+                out.set(tile, null);
+            return out;
+        }
         for (const r of reachOf(this.app.size, sel.kind, sel.tile))
             out.set(r.to, r.across);
         return out;
     }
-    droppable(tile) { return this.app.canPlan && this.reachSet().has(tile); }
+    droppable(tile) { return this.app.canInteract && this.reachSet().has(tile); }
     /** A piece let go on a tile: planned if it can go there, otherwise the selection is dropped. */
     drop(id, tile) {
         this.app.selected = id;
@@ -89,6 +101,10 @@ export class BoardModel {
         this.commit(id, tile);
     }
     commit(id, tile) {
+        if (this.app.canDeploy) {
+            this.app.repositionFormation(id, tile);
+            return;
+        }
         if (!this.app.draft.set(id, tile)) {
             this.app.fail(new Error(`A plan has at most ${this.app.match?.rules.movesPerTurn ?? this.app.boot.rules.movesPerTurn} moves. Remove one first.`));
             return;
@@ -99,11 +115,15 @@ export class BoardModel {
     /** Pick the piece on a tile as the one to move, or send the selected piece there. */
     tileClick(tile) {
         const app = this.app;
-        if (!app.canPlan)
+        if (!app.canInteract)
             return;
         const occupant = this.tiles.get(tile);
         if (app.selected && this.reachSet().has(tile)) {
             this.commit(app.selected, tile);
+            return;
+        }
+        if (app.canDeploy && app.selected) {
+            app.fail(new Error("Choose a tile in the highlighted home rank."));
             return;
         }
         if (this.mine(occupant)) {
@@ -137,7 +157,7 @@ export class BoardModel {
             }
             return m;
         };
-        const reach = app.canPlan ? this.reachSet() : new Map();
+        const reach = app.canDeploy ? new Map((app.formationCatalog?.zone ?? []).map((tile) => [tile, null])) : app.canPlan ? this.reachSet() : new Map();
         for (const [tile, across] of reach) {
             const occupant = this.tiles.get(tile);
             const enemy = !!occupant && app.viewer !== null && occupant.side !== app.viewer;
@@ -148,7 +168,8 @@ export class BoardModel {
             m.far = across !== null && across !== undefined;
         }
         if (app.canPlan)
-            app.draft.moves.forEach((mv, i) => { at(indexOf(app.size, mv.to[0], mv.to[1])).dest = i + 1; });
+            app.draft.moves.forEach((mv, i) => { if (mv.action !== "delay")
+                at(indexOf(app.size, mv.to[0], mv.to[1])).dest = i + 1; });
         if (app.prefBool("show_threats") && app.viewer !== null) {
             for (const p of this.tiles.values())
                 if (p.side === OTHER(app.viewer))

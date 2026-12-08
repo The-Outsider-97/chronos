@@ -1,11 +1,11 @@
 import { ApiError, createClient } from "../../../tools/web/src/api.js";
 import type { BoardPack, ModelsInfo, PiecesPack } from "./model3d.js";
-import type { Advice, Bootstrap, Learning, MatchSummary, MatchView, NpcLevel, OpponentView, Played, PlanMove, Prefs, Scoreboard, Side, SlaiStatus } from "./types.js";
+import type { Advice, Bootstrap, FormationCatalog, Learning, MatchSummary, MatchView, NpcLevel, OpponentView, Played, PlanMove, Prefs, Scoreboard, Side, SlaiStatus } from "./types.js";
 
 const client = createClient({ slug: "chronos" });
 export { ApiError };
 
-export interface NewGame { mode: string; side: Side; npcLevel: string; size: number }
+export interface NewGame { mode: string; side: Side; npcLevel: string; size: number; movesPerTurn?: number; tacticalDelays?: boolean }
 
 /** Every server operation Chronos uses, typed. */
 export const api = {
@@ -14,6 +14,9 @@ export const api = {
   matches: () => client.get<{ matches: MatchSummary[]; scoreboard: Scoreboard }>("/matches", { limit: 40 }),
   match: (id: string) => client.get<{ match: MatchView }>(`/matches/${id}`),
   newGame: (game: NewGame) => client.post<{ match: MatchView }>("/matches", game),
+  formations: (id: string) => client.get<FormationCatalog>(`/matches/${id}/formations`),
+  saveFormation: (id: string, side: Side, pieces: PlanMove[], name: string, previous?: string) => client.put<{ saved: FormationCatalog["saved"] }>(`/matches/${id}/formations`, { side, pieces, name, previous }),
+  deploy: (id: string, side: Side, pieces: PlanMove[]) => client.post<{ match: MatchView }>(`/matches/${id}/deployment`, { side, formation: "custom", pieces, confirmed: true }),
   select: (id: string) => client.post<{ match: MatchView }>(`/matches/${id}/select`),
   remove: (id: string) => client.del<{ removed: string }>(`/matches/${id}`),
   plan: (id: string, side: Side, plan: PlanMove[]) => client.post<Played>(`/matches/${id}/plan`, { side, plan }),

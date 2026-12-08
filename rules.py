@@ -3,12 +3,14 @@ asks this module; nothing re-implements a rule.
 
 Board and pieces
     A square board (9x9; 11x11 and 13x13 are accepted variants), the middle 3x3 is the *core* and its middle tile the *centre* (x2). Each side has nine pieces
-    on its home row, in the order  Scout Scout Scout Warden Strategos Warden Scout Scout Scout. Values: Strategos 3, Warden 2, Scout 1.
+    on its home row. Classic orders Scout Scout Scout Warden Strategos Warden Scout Scout Scout; four other predefined formations and Custom retain the same pieces.
+    Deployment is privately committed and simultaneously revealed. Values: Strategos 3, Warden 2, Scout 1.
     Strategos moves one adjacent tile in any of eight directions. A Scout moves up to two tiles orthogonally or one diagonally; a Warden moves one tile orthogonally.
 
 A turn
-    Both sides secretly write a plan of moves (at most five, never the same piece twice, at least one). With fewer than five pieces a side must move every
-    piece it has. The plans are then resolved *slot by slot*: slot k reveals and resolves the k-th move of each side at the same time.
+    Both sides secretly write an ordered plan within a shared immutable limit (3, 4, 5 or 6 slots; default five). A piece is ordered at most once, at least one.
+    With fewer pieces than the limit, every surviving piece needs an order. Optional delays (off by default, at most one, never trailing) consume slots, not movements.
+    Plans resolve *slot by slot*: slot k reveals and resolves each side's k-th action simultaneously; an explicit delay does not affect the opponent's action.
 
 Resolving one slot (see ``resolve_slot``), in this order for each move
     1. the piece is already gone                           -> *void*       (the move is spent)
@@ -28,6 +30,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from functools import lru_cache
+import hashlib
+import json
+import math
 from typing import Any, Iterable, Sequence
 
 SCOUT, WARDEN, STRATEGOS = 0, 1, 2
@@ -37,7 +42,19 @@ LINEUP = (SCOUT, SCOUT, SCOUT, WARDEN, STRATEGOS, WARDEN, SCOUT, SCOUT, SCOUT)
 PIECES_PER_SIDE = 9
 SIDE_LETTERS = ("A", "B")
 SIZES = (9, 11, 13)
-RULES_VERSION = "chronos.rules.v2"
+RULES_VERSION = "chronos.rules.v3"
+ACTION_SCHEMA = "chronos.plan.v2"
+MATCH_MOVE_LIMITS = (3, 4, 5, 6)
+FORMATION_NAMES = ("classic", "central_concentration", "distributed_defence", "flank_reinforcement", "strategos_protection", "custom")
+FORMATION_LABELS = ("Classic", "Central Concentration", "Distributed Defence", "Flank Reinforcement", "Strategos Protection", "Custom")
+# Home-rank deployment is unchanged. Patterns name piece KINDS, not interchangeable Scout identities.
+FORMATION_PATTERNS = (
+    LINEUP,
+    (SCOUT, SCOUT, SCOUT, WARDEN, WARDEN, STRATEGOS, SCOUT, SCOUT, SCOUT),
+    (SCOUT, WARDEN, SCOUT, SCOUT, STRATEGOS, SCOUT, SCOUT, WARDEN, SCOUT),
+    (WARDEN, SCOUT, SCOUT, SCOUT, STRATEGOS, SCOUT, SCOUT, SCOUT, WARDEN),
+    (SCOUT, SCOUT, WARDEN, STRATEGOS, WARDEN, SCOUT, SCOUT, SCOUT, SCOUT),
+)
 STRATEGOS_DIRECTIONS = ((-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1))
 
 CONTINUE, STOP = "continue", "stop"
@@ -58,12 +75,26 @@ class Rules:
     moves_per_turn: int = 5
     win_points: int = 5
     max_turns: int = 40                 # an improvement on the printed rules, which have no end for a standoff: see ``adjudicate_turn_limit``
+    tactical_delays: bool = False
+    max_delays: int = 1
 
     def __post_init__(self) -> None:
-        if self.size not in SIZES:
+        if type(self.size) is not int or self.size not in SIZES:
             raise RuleError("board_size", f"The board is {', '.join(map(str, SIZES))} tiles wide.")
-        if not 1 <= self.moves_per_turn <= PIECES_PER_SIDE or not 1 <= self.win_points <= 40 or not 4 <= self.max_turns <= 400:
+        if (any(type(v) is not int for v in (self.moves_per_turn, self.win_points, self.max_turns, self.max_delays))
+                or not 1 <= self.moves_per_turn <= PIECES_PER_SIDE or not 1 <= self.win_points <= 40 or not 4 <= self.max_turns <= 400
+                or type(self.tactical_delays) is not bool or not 0 <= self.max_delays <= 1):
             raise RuleError("rules", "Moves per turn, points to win and the turn limit are out of range.")
+
+    def validate_new_match(self) -> None:
+        """New games offer 3..6 slots; historical 1..9-slot documents remain readable and resumable."""
+        if self.moves_per_turn not in MATCH_MOVE_LIMITS:
+            raise RuleError("movement_limit", "New matches use 3, 4, 5 or 6 movement slots.")
+
+    @lru_cache(maxsize=256)
+    def fingerprint(self) -> str:
+        data = (RULES_VERSION, ACTION_SCHEMA, self.size, self.moves_per_turn, self.win_points, self.max_turns, self.tactical_delays, self.max_delays)
+        return hashlib.sha256(json.dumps(data).encode()).hexdigest()
 
     @property
     def mid(self) -> int:
@@ -174,10 +205,12 @@ def modifier(rules: Rules, cell: int) -> int:
 class State:
     """Where every piece is. ``pos[p]`` is the tile of piece ``p`` (or -1 once eliminated); ``cell[t]`` the piece on tile ``t`` (or -1)."""
 
-    __slots__ = ("rules", "pos", "cell", "turn", "strategoi_gone", "sudden_death")
+    __slots__ = ("rules", "pos", "cell", "turn", "strategoi_gone", "sudden_death", "formations")
 
-    def __init__(self, rules: Rules, pos: Sequence[int] | None = None, turn: int = 1, strategoi_gone: bool = False, sudden_death: bool = False) -> None:
+    def __init__(self, rules: Rules, pos: Sequence[int] | None = None, turn: int = 1, strategoi_gone: bool = False, sudden_death: bool = False,
+                 formations: Sequence[str] | None = None) -> None:
         self.rules = rules
+        self.formations = tuple(formations or ("classic", "classic"))
         self.turn, self.strategoi_gone, self.sudden_death = turn, strategoi_gone, sudden_death
         self.cell = [-1] * (rules.size * rules.size)
         if pos is None:
@@ -190,12 +223,18 @@ class State:
                 self.cell[t] = p
 
     @classmethod
-    def initial(cls, rules: Rules) -> "State":
-        return cls(rules)
+    def initial(cls, rules: Rules, deployments: Sequence[Sequence[int]] | None = None) -> "State":
+        if deployments is None:
+            return cls(rules)
+        if len(deployments) != 2:
+            raise RuleError("formation", "Both sides must deploy.")
+        tiles = [validate_formation(rules, side, deployments[side]) for side in (0, 1)]
+        return cls(rules, tiles[0] + tiles[1], formations=[identify_formation(rules, s, tiles[s]) for s in (0, 1)])
 
     def copy(self) -> "State":
         other = State.__new__(State)
         other.rules, other.pos, other.cell = self.rules, self.pos[:], self.cell[:]
+        other.formations = self.formations
         other.turn, other.strategoi_gone, other.sudden_death = self.turn, self.strategoi_gone, self.sudden_death
         return other
 
@@ -254,6 +293,25 @@ class State:
 
 # ---------------------------------------------------------------------------------------------------------------------------------------- plans
 Move = tuple[int, int]          # (piece, destination tile)
+DELAY: Move = (-1, -1)         # explicit temporal action; None continues to mean unused slot
+
+
+def is_delay(move: Move) -> bool:
+    return move == DELAY
+
+
+def movement_orders(plan: Iterable[Move]) -> list[Move]:
+    return [move for move in plan if not is_delay(move)]
+
+
+def delay_variants(state: State, side: int, plan: Sequence[Move]) -> list[list[Move]]:
+    """Every eligible one-delay placement, preserving the movements and their relative order."""
+    if not state.rules.tactical_delays or state.rules.max_delays < 1 or DELAY in plan or len(plan) >= state.rules.moves_per_turn:
+        return []
+    variants = [list(plan[:i]) + [DELAY] + list(plan[i:]) for i in range(len(plan))]
+    for candidate in variants:
+        validate_plan(state, side, candidate)
+    return variants
 
 
 def required_moves(state: State, side: int) -> tuple[int, int]:
@@ -265,16 +323,32 @@ def required_moves(state: State, side: int) -> tuple[int, int]:
 
 def validate_plan(state: State, side: int, plan: Sequence[Move]) -> None:
     """Raise ``RuleError`` unless ``plan`` is a legal plan for ``side`` from ``state`` (the position at the start of the turn)."""
+    if type(side) is not int or side not in (0, 1):
+        raise RuleError("side", "Side is 0 or 1.")
+    if not isinstance(plan, (list, tuple)) or any(not isinstance(m, tuple) or len(m) != 2 for m in plan):
+        raise RuleError("plan", "An ordered plan contains (piece, destination) movement orders or the explicit delay action.")
     low, high = required_moves(state, side)
     if low == 0:
         raise RuleError("no_pieces", "This side has no pieces left.")
-    if len(plan) > high:
+    delays = sum(is_delay(move) for move in plan)
+    if delays and not state.rules.tactical_delays:
+        raise RuleError("delay_disabled", "Tactical delays are disabled for this match.")
+    if delays > state.rules.max_delays:
+        raise RuleError("delay_limit", f"At most {state.rules.max_delays} tactical delay(s) per turn.")
+    if plan and is_delay(plan[-1]):
+        raise RuleError("trailing_delay", "A delay must precede a movement order; remove the trailing delay.")
+    movements = len(plan) - delays
+    if len(plan) > state.rules.moves_per_turn or movements > high:
         raise RuleError("too_many_moves", f"A plan has at most {high} move(s) now.")
-    if len(plan) < low:
+    if movements < low:
         raise RuleError("too_few_moves", f"Plan at least {low} move(s)." if low == 1 else f"With {low} pieces left every piece must move ({low} moves).")
     seen: set[int] = set()
     size = state.rules.size
     for piece, dst in plan:
+        if (piece, dst) == DELAY:
+            continue
+        if type(piece) is not int or type(dst) is not int:
+            raise RuleError("plan", "Movement orders contain integer piece and tile identifiers.")
         if not 0 <= piece < 2 * PIECES_PER_SIDE or owner_of(piece) != side:
             raise RuleError("not_yours", f"{piece_id(piece) if 0 <= piece < 18 else piece} is not your piece.")
         if state.pos[piece] < 0:
@@ -294,7 +368,7 @@ def legal_destinations(state: State, piece: int) -> list[int]:
 
 # ---------------------------------------------------------------------------------------------------------------------------------------- one slot
 # What happened to one side's move in a slot.
-MOVED, VOID, BLOCKED, CANCELLED, CLASH, BRACED, IDLE = "moved", "void", "blocked", "cancelled", "clash", "braced", "idle"
+MOVED, VOID, BLOCKED, CANCELLED, CLASH, BRACED, IDLE, DELAYED = "moved", "void", "blocked", "cancelled", "clash", "braced", "idle", "delay"
 
 
 def resolve_slot(state: State, moves: Sequence[Move | None], log: list[dict[str, Any]] | None = None) -> tuple[list[int], list[str]]:
@@ -306,6 +380,11 @@ def resolve_slot(state: State, moves: Sequence[Move | None], log: list[dict[str,
     for side in (0, 1):
         mv = moves[side]
         if mv is None:
+            continue
+        if is_delay(mv):
+            if not state.rules.tactical_delays:
+                raise RuleError("delay_disabled", "Tactical delays are disabled for this match.")
+            status[side] = DELAYED
             continue
         piece, dst = mv
         src = state.pos[piece]
@@ -369,6 +448,9 @@ def resolve_slot(state: State, moves: Sequence[Move | None], log: list[dict[str,
         for side in (0, 1):
             mv = moves[side]
             if mv is None:
+                continue
+            if is_delay(mv):
+                log.append({"side": side, "action": "delay", "piece": "delay", "from": None, "to": -1, "outcome": DELAYED, "eliminated": []})
                 continue
             log.append({"side": side, "piece": piece_id(mv[0]), "from": origin[side] if origin[side] >= 0 else None, "to": mv[1], "outcome": status[side],
                         "eliminated": [piece_id(p) for p in dead]})
@@ -518,6 +600,11 @@ class TurnResult:
 def resolve_turn(state: State, plans: Sequence[Sequence[Move]], *, start_slot: int = 0, log: bool = True) -> TurnResult:
     """Resolve slots ``start_slot..`` of a turn, changing ``state``. Stops early on a result; pauses (``finished=False``) when both Strategoi fall in one slot,
     so the caller can collect the two secret choices and resume with ``start_slot=result.next_slot``."""
+    if len(plans) != 2:
+        raise RuleError("plan", "Submit one ordered plan for each side.")
+    if start_slot == 0:
+        for side in (0, 1):
+            validate_plan(state, side, plans[side])
     res = TurnResult()
     slots = max(len(plans[0]), len(plans[1]))
     if start_slot > 0:
@@ -561,6 +648,13 @@ def parse_plan(state: State, side: int, raw: Any) -> list[Move]:
     for item in raw:
         if not isinstance(item, dict):
             raise RuleError("plan", "Every move is an object with 'piece' and 'to'.")
+        if item.get("action") == "delay":
+            if set(item) - {"action", "piece", "to"} or item.get("piece", "delay") != "delay" or item.get("to", [-1, -1]) != [-1, -1]:
+                raise RuleError("plan", "A delay cannot carry a piece movement.")
+            out.append(DELAY)
+            continue
+        if item.get("action", "move") != "move":
+            raise RuleError("plan", "Unknown plan action.")
         to = item.get("to")
         if (not isinstance(to, (list, tuple)) or len(to) != 2 or any(isinstance(v, bool) or not isinstance(v, int) for v in to)
                 or not (0 <= to[0] < size and 0 <= to[1] < size)):
@@ -570,4 +664,90 @@ def parse_plan(state: State, side: int, raw: Any) -> list[Move]:
 
 
 def plan_view(size: int, plan: Iterable[Move]) -> list[dict[str, Any]]:
-    return [{"piece": piece_id(p), "to": list(divmod(d, size))} for p, d in plan]
+    return [{"action": "delay", "piece": "delay", "to": [-1, -1]} if (p, d) == DELAY else {"piece": piece_id(p), "to": list(divmod(d, size))} for p, d in plan]
+
+
+# Formation rules belong here, shared by setup, persistence, AI and benchmarks.
+def deployment_zone(rules: Rules, side: int) -> tuple[int, ...]:
+    if type(side) is not int or side not in (0, 1):
+        raise RuleError("side", "Side is 0 or 1.")
+    return tuple(rules.home_rows[side] * rules.size + rules.offset + col for col in range(PIECES_PER_SIDE))
+
+
+def formation_tiles(rules: Rules, side: int, key: str = "classic") -> list[int]:
+    if key not in FORMATION_NAMES[:-1]:
+        raise RuleError("formation", "Choose a predefined formation or provide a custom deployment.")
+    pattern = FORMATION_PATTERNS[FORMATION_NAMES.index(key)]
+    available = {kind: [i for i, k in enumerate(pattern) if k == kind] for kind in (SCOUT, WARDEN, STRATEGOS)}
+    zone = deployment_zone(rules, side)
+    # Reflect non-Classic patterns for the opposite side, so local left/right is consistent.
+    columns = [available[kind].pop(0) for kind in LINEUP]
+    return [zone[8 - col if side == 1 and key != "classic" else col] for col in columns]
+
+
+def validate_formation(rules: Rules, side: int, tiles: Sequence[int]) -> list[int]:
+    zone = set(deployment_zone(rules, side))
+    if (not isinstance(tiles, (list, tuple)) or len(tiles) != PIECES_PER_SIDE or any(type(t) is not int for t in tiles)
+            or len(set(tiles)) != PIECES_PER_SIDE or set(tiles) != zone):
+        raise RuleError("formation", "Deploy all six Scouts, two Wardens and one Strategos on distinct tiles of the centred nine-tile home rank.")
+    return list(tiles)
+
+
+def parse_formation(rules: Rules, side: int, raw: Any) -> list[int]:
+    if not isinstance(raw, list) or len(raw) != PIECES_PER_SIDE:
+        raise RuleError("formation", "A deployment has exactly nine piece positions.")
+    tiles = [-1] * PIECES_PER_SIDE
+    seen: set[int] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            raise RuleError("formation", "Every deployment entry names an existing piece and a tile.")
+        if set(item) - {"piece", "to"}:
+            raise RuleError("formation", "Deployment entries contain only 'piece' and 'to'; piece types are fixed by their identifiers.")
+        p = piece_from_id(item.get("piece"))
+        to = item.get("to")
+        if owner_of(p) != side or p in seen or not isinstance(to, (list, tuple)) or len(to) != 2 or any(type(t) is not int for t in to):
+            raise RuleError("formation", "A deployment must contain each of your nine pieces exactly once.")
+        if not (0 <= to[0] < rules.size and 0 <= to[1] < rules.size):
+            raise RuleError("formation", "Deployment coordinates are outside the board.")
+        seen.add(p)
+        tiles[p % PIECES_PER_SIDE] = to[0] * rules.size + to[1]
+    return validate_formation(rules, side, tiles)
+
+
+def formation_view(rules: Rules, side: int, tiles: Sequence[int]) -> list[dict[str, Any]]:
+    return plan_view(rules.size, [(side * PIECES_PER_SIDE + i, tile) for i, tile in enumerate(validate_formation(rules, side, tiles))])
+
+
+def identify_formation(rules: Rules, side: int, tiles: Sequence[int]) -> str:
+    # Scout and Warden labels do not change an arrangement's strategic identity.
+    def signature(values: Sequence[int]) -> tuple[tuple[int, int], ...]:
+        return tuple(sorted((tile, LINEUP[i]) for i, tile in enumerate(values)))
+    for key in FORMATION_NAMES[:-1]:
+        if signature(tiles) == signature(formation_tiles(rules, side, key)):
+            return key
+    return "custom"
+
+
+def plan_complexity(state: State, side: int) -> dict[str, Any]:
+    """Exact LEGAL SUBMISSION counts. Execution can cancel orders; these are not reachable-state counts."""
+    low, high = required_moves(state, side)
+    degrees = [len(legal_destinations(state, p)) for p in state.alive(side)]
+    elementary = [1] + [0] * high
+    for degree in degrees:
+        for k in range(high, 0, -1):
+            elementary[k] += degree * elementary[k - 1]
+    by_length: dict[int, int] = {}
+    plain = delayed = 0
+    if degrees:
+        for k in range(low, high + 1):
+            count = math.factorial(k) * elementary[k]
+            plain += count
+            placements = k if state.rules.tactical_delays and state.rules.max_delays and k < state.rules.moves_per_turn else 0
+            delayed += count * placements
+            by_length[k] = by_length.get(k, 0) + count
+            if placements:
+                by_length[k + 1] = by_length.get(k + 1, 0) + count * placements
+    return {"individualOrders": sum(degrees), "movementOnlyPlans": plain, "delayPlans": delayed, "legalPlans": plain + delayed,
+            "bySlots": by_length, "movementRange": [low, high], "predefinedFormationPairs": 25,
+            "customPhysicalFormationsPerSide": math.factorial(9) // (math.factorial(6) * math.factorial(2)),
+            "interpretation": "Exact submitted plans; cancelled, blocked and eliminated-piece orders remain legal submissions. Not distinct successors."}

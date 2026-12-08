@@ -1,13 +1,13 @@
 # Chronos: Clash of Wills
 
-A simultaneous-move strategy game on a 9 × 9 board (11 × 11 and 13 × 13 also available), rewritten on the current SLAI. Both sides secretly plan up to five moves
-(`moves_per_turn`, 1 to 9); the moves then play out slot by slot, so pieces can clash, block and swap. Win by eliminating the enemy **Strategos**, holding **five core
-points** (`win_points`), or taking the first core-point lead once either side's remaining scoring potential is below the target. Tied points keep play going. The client
-shows as many slots as the active rules allow and names the active target in its result texts.
+A simultaneous-move strategy game on 9×9, 11×11 or 13×13 boards. Each side privately selects one of five predefined opening formations or a Custom formation, then plans up to **3, 4, 5 or 6 execution slots** per turn (default **5**). Optional **tactical delays**, disabled by default, leave one internal slot empty while preserving later orders. Both plans resolve simultaneously, slot by slot. Win by eliminating the enemy Strategos, holding the core-point target, or taking the first lead when a side's surviving scoring potential is insufficient.
+
+See [strategic expansion: implementation and measured evidence](docs/STRATEGIC_EXPANSION.md) for exact formations, compatibility, tests and benchmark limitations.
 
 * **Player v. SLAI**: you against a player that searches, mixes its play and can learn from completed games when **Train** is enabled.
 * **NPC v. SLAI**: watch SLAI take on a Rookie, Regular or Veteran, a turn at a time or to the end.
 * **Player v. NPC**: you against a scripted opponent.
+* **SLAI v. SLAI**: two independent SLAI seats, including headless self-play.
 
 It runs on your computer only (127.0.0.1): a Python backend on the shared SLAI server (`applications/tools`), a strict-TypeScript client on the shared UI kit, and the
 SLAI player built on SLAI's own services (the external learner, the governed knowledge repository, and the Planning, Collaborative, Evaluation and Observability agents).
@@ -31,12 +31,13 @@ The web client is built with `npm install` then `npm run build` in this folder (
 ## Playing
 
 The **Strategos moves exactly one adjacent tile in any of eight directions**. Scouts retain their two-tile straight/one-tile diagonal movement; Wardens retain their
-one-tile straight movement. Rules are versioned as `chronos.rules.v2`: completed older games remain replayable; unfinished older games must be restarted. Old learning
-weights and opponent observations are isolated from the revised semantics.
+one-tile straight movement. Rules are versioned as `chronos.rules.v3`. Unfinished v2 games explicitly migrate with delays off, including historical 1–9-slot limits. Completed older games remain replayable; unfinished v1 games retain the restart requirement. Incompatible learning schemas remain isolated.
 
+* **Deploy.** Choose Classic, Central Concentration, Distributed Defence, Flank Reinforcement, Strategos Protection or Custom. Arrange Custom pieces on the centred home rank by selecting/swapping or dragging, save or rename a preset, and explicitly confirm. Both deployments reveal together.
 * **Plan.** Click one of your pieces: the tiles it can reach light up (dashed tiles are two steps away and are blocked by an enemy in between; a yellow dot means one of
   your own pieces is there and the move would be cancelled). Click a tile, or drag the piece onto it. Moves take the slots in order; use the arrows on a slot to reorder, the
   cross to remove, or right-click a planned piece. **Lock in plan** sends it.
+* **Delay.** When enabled, Insert Delay adds an explicit empty execution slot before a later order. Use the timeline arrows or remove control to edit it. A delay consumes a slot, cannot end a plan and never replaces a mandatory movement order. With fewer surviving pieces than the chosen limit, every piece must receive an order.
 * **The turn.** SLAI or the NPC plans after you do, and the turn plays back slot by slot with both plans revealed as arrows. `Skip playback` jumps to the end; use the arrows under
   the board to review earlier turns.
 * **Both Strategoi fall.** A dialog asks you to *continue* or *stop*, in secret. See [docs/RULES.md](docs/RULES.md).
@@ -112,3 +113,11 @@ durable training. Self-play uses two SLAI seats in the headless runner; the inte
 python -m unittest discover -s applications/chronos/tests -t .      # from the SLAI folder
 npm run typecheck ; npm test                                          # in applications/chronos
 ```
+
+## Strategic configuration and verification
+
+`app.moves_per_turn` in `configs/config.yaml` defaults to 5; the New game dialog selects 3, 4, 5 or 6 for each match. `app.tactical_delays` defaults to false and `app.max_delays` to 1 (0 or 1 allowed). Both sides share immutable match settings. `slai.lookahead_turns` chooses one or two bounded heuristic turns (default 2); this is not a full-game equilibrium solver.
+
+Custom presets, deployments, explicit delay actions and initial positions are preserved by the existing SQLite/document store. A completed game can be exported; unfinished games are saved privately so their deterministic AI seed cannot leak. Chronos is a local loopback application, not a remote multiplayer server.
+
+From the SLAI root run `python -m unittest discover -s applications/chronos/tests -t . -v`. From this folder run `npm run typecheck`, `npm test` and `npm run build`. The CI workflow adds real Chromium flows for all 24 board/slot/delay configurations. [The evidence report](docs/STRATEGIC_EXPANSION.md) distinguishes local passes, actual experiments and remaining environment or balance limits.

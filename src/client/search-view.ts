@@ -16,6 +16,7 @@ export function searchRows(search: NonNullable<Explanation["search"]>): Row[] {
     ? `${columns} opponent plans (${search.stratifiedColumns} one per style, the rest sampled from the opponent model)` : `${columns} sampled opponent plans`;
   const rows: Row[] = [["Simulated", `${search.simulations} games against ${kind}${search.truncated ? " (time-boxed: some candidates were not valued)" : ""}`]];
   rows.push(["Safe value in this sample", `${num(search.securityLevel)} (best guaranteed value against these ${columns} plans only)`]);
+  if (search.lookaheadTurns && search.lookaheadTurns > 1) rows.push(["Future horizon", "One bounded simultaneous heuristic continuation; future play is approximate."]);
   if (finite(search.securityUpperBound)) {
     const gap = finite(search.primalDualGap) ? `; the mix is within ${num(search.primalDualGap, 3)} of the best possible` : "";
     rows.push(["Upper bound of this sample", `${num(search.securityUpperBound)}${gap}`]);
@@ -34,5 +35,7 @@ export function planRows(plan: NonNullable<Explanation["plan"]>): Row[] {
     [`Sampled wins / losses`, `${pct(plan.winChance)} / ${pct(plan.loseChance)} ${of}`]];
   if (finite(plan.worstColumn)) rows.push(["Worst single opponent plan", num(plan.worstColumn)]);
   rows.push(["Moves", String(plan.moves)]);
+  if (finite(plan.slots)) rows.push(["Execution slots", String(plan.slots)]);
+  if (finite(plan.delays)) rows.push(["Tactical delays", String(plan.delays)]);
   return rows;
 }

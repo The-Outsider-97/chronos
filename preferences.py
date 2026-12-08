@@ -8,7 +8,7 @@ PREF_SCHEMA = {
     "scale": Pref(float, low=0.85, high=1.4),
     "motion": Pref(str, allowed=("system", "reduce")),
     "sound": Pref(bool),
-    "mode": Pref(str, allowed=("player-slai", "npc-slai", "player-npc")),
+    "mode": Pref(str, allowed=("player-slai", "npc-slai", "player-npc", "slai-slai")),
     "side": Pref(int, low=0, high=1),
     "npc_level": Pref(str, allowed=("rookie", "regular", "veteran")),
     "size": Pref(int, allowed=(9, 11, 13)),

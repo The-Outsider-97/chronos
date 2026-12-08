@@ -65,8 +65,9 @@ class Flow(unittest.TestCase):
         self.assertEqual([s["kind"] for s in seats_for("player-slai", 1)], ["slai", "player"])
         self.assertEqual([s["kind"] for s in seats_for("npc-slai", 0)], ["npc", "slai"])
         self.assertEqual(seats_for("player-npc", 1, "rookie")[0], {"kind": "npc", "level": "rookie"})
+        self.assertEqual([s["kind"] for s in seats_for("slai-slai")], ["slai", "slai"])
         with self.assertRaises(R.RuleError):
-            seats_for("slai-slai")
+            seats_for("unknown-mode")
 
     def test_win_by_core_points(self) -> None:
         m = match_with({"A5": (3, 3), "A4": (2, 4), "B5": (8, 4), "B1": (8, 0)})

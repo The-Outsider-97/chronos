@@ -71,3 +71,7 @@ separately for that reason.
 
 Not covered by any command above and therefore not verified by it: the PyTorch-dependent Planning and Evaluation agents (stood in for by test doubles unless PyTorch is
 installed), a real browser session, and WebGL rendering.
+
+## Strategic expansion experiments
+
+The current batch schema is `chronos.batch.v3`; movement limits, delay settings and formation inputs participate in experiment identity. [Strategic Expansion](STRATEGIC_EXPANSION.md) lists the executed factorial screen, controlled pinned-reference comparison and allocation probe. Archived earlier JSON results retain their original scope and are not measurements of the new features.

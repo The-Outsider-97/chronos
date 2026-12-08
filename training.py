@@ -60,6 +60,11 @@ class BatchConfig:
     checkpoint_version: str | None = None
     resume_run_id: str | None = None
     opponent_adaptation: str | None = None       # None: train -> persist, otherwise frozen. See the module text
+    moves_per_turn: int = 5
+    tactical_delays: bool = False
+    max_delays: int = 1
+    formations: tuple[str, ...] = ("classic",)
+    custom_slots: tuple[int, ...] | None = None
 
     def adaptation(self) -> str:
         return self.opponent_adaptation or ('persist' if self.mode == 'train' else 'frozen')
@@ -76,7 +81,11 @@ class BatchConfig:
             raise ValueError('opponents are rookie, regular, veteran or self')
         if self.samples < 1 or self.per_style < 1 or self.think_ms < 1:
             raise ValueError('search budgets must be positive')
-        R.Rules(max_turns=self.max_turns)
+        R.Rules(max_turns=self.max_turns, moves_per_turn=self.moves_per_turn, tactical_delays=self.tactical_delays, max_delays=self.max_delays).validate_new_match()
+        if not self.formations or any(f not in (*R.FORMATION_NAMES, 'adaptive') for f in self.formations):
+            raise ValueError('formations must name predefined, custom or adaptive deployments')
+        if 'custom' in self.formations and (self.custom_slots is None or len(self.custom_slots) != 9 or any(type(c) is not int for c in self.custom_slots) or set(self.custom_slots) != set(range(9))):
+            raise ValueError('custom formations require a permutation of the nine home-rank slots')
         if self.adaptation() not in ('frozen', 'session', 'persist') or (self.mode != 'train' and self.adaptation() == 'persist'):
             raise ValueError('opponent_adaptation is frozen or session; persist is for training only (an evaluation never writes opponent models)')
         if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}', self.namespace) or '..' in self.namespace:
@@ -86,7 +95,7 @@ class BatchConfig:
             raise ValueError('resume_run_id must be the full 64-character batch run ID')
 
 
-BATCH_SCHEMA = 'chronos.batch.v2'
+BATCH_SCHEMA = 'chronos.batch.v3'
 
 
 def _digest(value: Any) -> str:
@@ -350,7 +359,21 @@ def run_batch(config: BatchConfig, directory: Path, *, brain: SlaiBrain | None =
             seats = [{'kind': 'slai'}, {'kind': 'slai'}]
             if opponent != 'self':
                 seats[1-side] = {'kind': 'npc', 'level': opponent}
-            match = old or Match(match_id, 'npc-slai', R.Rules(size=size, max_turns=config.max_turns), seats, seed=config.seed+pair)
+            match = old or Match(match_id, 'slai-slai' if opponent == 'self' else 'npc-slai',
+                                 R.Rules(size=size, max_turns=config.max_turns, moves_per_turn=config.moves_per_turn,
+                                         tactical_delays=config.tactical_delays, max_delays=config.max_delays), seats, seed=config.seed+pair)
+            if old is None:
+                match.begin_deployment()
+                for seat in (0, 1):
+                    formation = config.formations[(pair + int(seat != side)) % len(config.formations)]
+                    if formation == 'adaptive':
+                        formation = brain.select_formation(match.rules, seat, 'slai' if opponent == 'self' or seat != side else f'npc:{opponent}', config.seed+pair)
+                    if formation == 'custom':
+                        zone = R.deployment_zone(match.rules, seat)
+                        tiles = [zone[c if seat == 0 else 8-c] for c in config.custom_slots]
+                    else:
+                        tiles = R.formation_tiles(match.rules, seat, formation)
+                    match.submit_formation(seat, tiles)
             start = next((d['batchStart'] for d in match.decisions if 'batchStart' in d), None)
             if start is None:
                 if old is not None:
@@ -478,6 +501,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--per-style', type=int, default=3)
     parser.add_argument('--think-ms', type=int, default=1000)
     parser.add_argument('--max-turns', type=int, default=40)
+    parser.add_argument('--moves-per-turn', type=int, choices=R.MATCH_MOVE_LIMITS, default=5)
+    parser.add_argument('--tactical-delays', action='store_true')
+    parser.add_argument('--max-delays', type=int, choices=(0, 1), default=1)
+    parser.add_argument('--formations', nargs='+', choices=(*R.FORMATION_NAMES, 'adaptive'), default=['classic'])
+    parser.add_argument('--custom-slots', type=int, nargs=9, help='piece-index order mapped to portable home-rank slots 0..8')
     parser.add_argument('--curriculum', action='store_true')
     parser.add_argument('--memory-policy', action='store_true', help='explicitly disable durable checkpoints for a mechanics experiment')
     parser.add_argument('--opponent-adaptation', dest='opponent_adaptation', choices=('frozen', 'session', 'persist'),
@@ -490,6 +518,9 @@ def main(argv: list[str] | None = None) -> int:
     directory = args.pop('data_dir')
     reference = args.pop('reference_report')
     args['sizes'], args['opponents'] = tuple(args['sizes']), tuple(args['opponents'])
+    args['formations'] = tuple(args['formations'])
+    if args['custom_slots'] is not None:
+        args['custom_slots'] = tuple(args['custom_slots'])
     try:
         report = run_batch(BatchConfig(**args), directory)
         if reference:

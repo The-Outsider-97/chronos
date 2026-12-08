@@ -262,7 +262,7 @@ export class Board3D {
         for (const a of this.anims.values()) {
             if (this.sample(a, now))
                 again = true;
-            const target = a.piece.id === sel ? 0.13 : a.piece.id === this.hoverId && app.canPlan && this.model.mine(a.piece) ? 0.05 : 0;
+            const target = a.piece.id === sel ? 0.13 : a.piece.id === this.hoverId && app.canInteract && this.model.mine(a.piece) ? 0.05 : 0;
             if (Math.abs(a.lift - target) > 0.002) {
                 a.lift += (target - a.lift) * 0.35;
                 again = true;
@@ -458,7 +458,7 @@ export class Board3D {
     down(e) {
         this.canvas.focus({ preventScroll: true });
         const pick = this.pick(e);
-        const own = e.button === 0 && !!pick.piece && this.model.mine(pick.piece) && this.app.canPlan;
+        const own = e.button === 0 && !!pick.piece && this.model.mine(pick.piece) && this.app.canInteract;
         this.press = { pointerId: e.pointerId, x: e.clientX, y: e.clientY, button: e.button, piece: own ? pick.piece : null, tile: pick.tile, moved: false, mode: e.button === 1 || e.button === 2 ? "orbit" : own ? "piece" : "press" };
         this.canvas.setPointerCapture(e.pointerId);
         e.preventDefault();
@@ -471,7 +471,7 @@ export class Board3D {
             if (pick.tile !== this.hoverTile || id !== this.hoverId) {
                 this.hoverTile = pick.tile;
                 this.hoverId = id;
-                this.canvas.classList.toggle("pick", id !== null && this.app.canPlan);
+                this.canvas.classList.toggle("pick", id !== null && this.app.canInteract);
                 this.request();
             }
             return;

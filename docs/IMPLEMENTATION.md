@@ -1,3 +1,5 @@
+> This records the earlier rules/intelligence implementation. The current additive formation, slot and delay contracts and their verification are documented in [Strategic Expansion](STRATEGIC_EXPANSION.md).
+
 # Implementation record: the December 2026 audit (F01–F20)
 
 This page records what was done about each finding of the *Chronos technical, scientific and intelligence audit* (findings F01–F20), what was verified and how, and what

@@ -1,4 +1,4 @@
-/** The game's own limits (``rules.py``): a plan has 1..PIECES_PER_SIDE moves and the default is five. The timeline shows exactly as many slots as the active rules allow. */
+/** The game's own limits (``rules.py``): new matches have 3..6 execution slots (default five); historical saves retain 1..9. The timeline shows exactly as many slots as the active rules allow. */
 export const MAX_SLOTS = 9;
 export const DEFAULT_SLOTS = 5;
 /** How many slots a turn has under ``rules``: its moves per turn as an integer in 1..MAX_SLOTS; anything unusable (missing, fractional, out of range) falls back to
@@ -50,24 +50,71 @@ export function coreModifier(size, index) {
         return 0;
     return row === centre && col === centre ? 2 : 1;
 }
-/** How many moves a plan must have, as the server states it for this side (every piece must move when fewer than five remain). */
+/** How many moves a plan must have, as the server states it for this side (every piece needs an order when fewer pieces than the configured slot limit remain). */
 export function planProblem(plan, required) {
-    if (plan.length < required.min)
+    const movements = plan.filter((m) => m.action !== "delay");
+    const delays = plan.length - movements.length;
+    if (delays > (required.maxDelays ?? 0))
+        return "Tactical delays are disabled or exceed this match's delay allowance.";
+    if (plan.at(-1)?.action === "delay")
+        return "A delay must precede a movement order.";
+    if (plan.length > (required.slots ?? required.max))
+        return `A plan has at most ${required.slots ?? required.max} execution slots.`;
+    if (new Set(movements.map((m) => m.piece)).size !== movements.length)
+        return "A piece cannot move twice in one turn.";
+    if (movements.length < required.min)
         return required.min === 1 ? "Plan at least one move." : `With ${required.min} pieces left every piece must move.`;
-    if (plan.length > required.max)
+    if (movements.length > required.max)
         return `A plan has at most ${required.max} moves.`;
     return null;
+}
+export function formationProblem(pieces, zone, size, side) {
+    if (pieces.length !== 9 || new Set(pieces.map((p) => p.piece)).size !== 9)
+        return "Deploy each of your nine pieces exactly once.";
+    if (pieces.some((p) => !new RegExp(`^${side === 0 ? "A" : "B"}[1-9]$`).test(p.piece) || p.action === "delay"))
+        return "Use only your six Scouts, two Wardens and one Strategos.";
+    if (pieces.some((p) => p.to.length !== 2 || !p.to.every(Number.isInteger) || !inside(size, p.to[0], p.to[1])))
+        return "Use whole-number board coordinates.";
+    const tiles = pieces.map((p) => indexOf(size, p.to[0], p.to[1]));
+    if (new Set(tiles).size !== 9 || tiles.some((t) => !zone.includes(t)))
+        return "Use distinct tiles of the highlighted home rank.";
+    return null;
+}
+export function repositionDeployment(pieces, piece, tile, zone, size, side) {
+    const problem = formationProblem(pieces, zone, size, side);
+    if (problem)
+        throw new Error(problem);
+    if (!zone.includes(tile))
+        throw new Error("Deploy inside the highlighted nine-tile home rank.");
+    const next = pieces.map((p) => ({ ...p, to: [...p.to] }));
+    const moving = next.find((p) => p.piece === piece);
+    if (!moving)
+        throw new Error("Select one of your nine pieces.");
+    const occupant = next.find((p) => indexOf(size, p.to[0], p.to[1]) === tile);
+    if (occupant)
+        occupant.to = [...moving.to];
+    moving.to = [Math.floor(tile / size), tile % size];
+    return next;
 }
 /** A plan being edited: moves are slots 1..n in order. Each piece moves at most once; clicking a planned piece again changes its move. */
 export class PlanDraft {
     size;
     max;
+    maxDelays;
     moves = [];
-    constructor(size, max) {
+    constructor(size, max, maxDelays = 0) {
         this.size = size;
         this.max = max;
+        this.maxDelays = maxDelays;
     }
     get length() { return this.moves.length; }
+    get movementCount() { return this.moves.filter((m) => m.action !== "delay").length; }
+    insertDelay(at = Math.max(0, this.length - 1)) {
+        if (this.full() || this.maxDelays < 1 || this.moves.some((m) => m.action === "delay") || at < 0 || at >= this.length)
+            return false;
+        this.moves.splice(at, 0, { action: "delay", piece: "delay", to: [-1, -1] });
+        return true;
+    }
     indexOfPiece(piece) { return this.moves.findIndex((m) => m.piece === piece); }
     has(piece) { return this.indexOfPiece(piece) >= 0; }
     full() { return this.moves.length >= this.max; }
@@ -99,7 +146,12 @@ export class PlanDraft {
         }
     }
     clear() { this.moves = []; }
-    load(moves) { this.moves = moves.slice(0, this.max); }
+    load(moves) {
+        if (moves.length > this.max || moves.filter((m) => m.action === "delay").length > this.maxDelays || moves.at(-1)?.action === "delay")
+            return false;
+        this.moves = moves.map((m) => ({ ...m, to: [...m.to] }));
+        return true;
+    }
     target(piece) {
         const m = this.moves[this.indexOfPiece(piece)];
         return m ? indexOf(this.size, m.to[0], m.to[1]) : null;
@@ -134,6 +186,8 @@ export const OUTCOME_TEXT = {
     braced: "hits a braced enemy on", idle: "does not move",
 };
 export function describeMove(size, m) {
+    if (m.outcome === "delay")
+        return `${SIDE_NAME[m.side]} delays for this slot`;
     return `${SIDE_NAME[m.side]} ${m.piece} ${OUTCOME_TEXT[m.outcome] ?? m.outcome} ${tileName(size, m.to)}`;
 }
 /** How a game ended, in words. ``winPoints`` is the active rules' core-point target; without it (a list of games of mixed rules) the wording stays generic rather

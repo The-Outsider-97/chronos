@@ -27,6 +27,10 @@ export class BoardModel {
     const app = this.app;
     const m = app.match;
     if (!m) return [];
+    if (m.phase === "deployment") return m.board.pieces.map((p) => {
+      const placement = app.formationPieces.find((f) => f.piece === p.id);
+      return placement ? { ...p, tile: indexOf(app.size, placement.to[0], placement.to[1]) } : p;
+    });
     if (app.playback) return piecesFrom(m, app.playback.frames[app.playback.frame] ?? app.playback.record.before);
     if (app.reviewing !== null) { const rec = app.history[app.reviewing]; if (rec) return piecesFrom(m, rec.after); }
     return m.board.pieces;
@@ -60,6 +64,7 @@ export class BoardModel {
     const frames = replay(record);
     record.slots.forEach((slot, k) => {
       for (const mv of slot.moves) {
+        if (mv.outcome === "delay") continue;
         const from = mv.from ?? frames[k]?.[pieceIndex(mv.piece)] ?? -1;
         if (from < 0) continue;
         out.push({ side: mv.side, from, to: mv.to, slot: k, outcome: mv.outcome, state: k + 1 === upto && app.playback ? "now" : k < upto ? "done" : "planned" });
@@ -76,10 +81,11 @@ export class BoardModel {
     const sel = this.selectedPiece();
     const out = new Map<number, number | null>();
     if (!sel || sel.tile < 0) return out;
+    if (this.app.canDeploy) { for (const tile of this.app.formationCatalog?.zone ?? []) out.set(tile, null); return out; }
     for (const r of reachOf(this.app.size, sel.kind, sel.tile)) out.set(r.to, r.across);
     return out;
   }
-  droppable(tile: number): boolean { return this.app.canPlan && this.reachSet().has(tile); }
+  droppable(tile: number): boolean { return this.app.canInteract && this.reachSet().has(tile); }
   /** A piece let go on a tile: planned if it can go there, otherwise the selection is dropped. */
   drop(id: string, tile: number): void {
     this.app.selected = id;
@@ -87,6 +93,7 @@ export class BoardModel {
     this.commit(id, tile);
   }
   commit(id: string, tile: number): void {
+    if (this.app.canDeploy) { this.app.repositionFormation(id, tile); return; }
     if (!this.app.draft.set(id, tile)) { this.app.fail(new Error(`A plan has at most ${this.app.match?.rules.movesPerTurn ?? this.app.boot.rules.movesPerTurn} moves. Remove one first.`)); return; }
     this.app.selected = null;
     this.app.changed();
@@ -94,9 +101,10 @@ export class BoardModel {
   /** Pick the piece on a tile as the one to move, or send the selected piece there. */
   tileClick(tile: number): void {
     const app = this.app;
-    if (!app.canPlan) return;
+    if (!app.canInteract) return;
     const occupant = this.tiles.get(tile);
     if (app.selected && this.reachSet().has(tile)) { this.commit(app.selected, tile); return; }
+    if (app.canDeploy && app.selected) { app.fail(new Error("Choose a tile in the highlighted home rank.")); return; }
     if (this.mine(occupant)) { app.selected = app.selected === occupant.id ? null : occupant.id; app.changed(); return; }
     if (app.selected) { app.selected = null; app.changed(); }
   }
@@ -116,7 +124,7 @@ export class BoardModel {
       if (!m) { m = { reach: false, enemy: false, friend: false, far: false, dest: 0, threat: false, from: false, holder: false }; out.set(tile, m); }
       return m;
     };
-    const reach = app.canPlan ? this.reachSet() : new Map<number, number | null>();
+    const reach = app.canDeploy ? new Map((app.formationCatalog?.zone ?? []).map((tile) => [tile, null])) : app.canPlan ? this.reachSet() : new Map<number, number | null>();
     for (const [tile, across] of reach) {
       const occupant = this.tiles.get(tile);
       const enemy = !!occupant && app.viewer !== null && occupant.side !== app.viewer;
@@ -126,7 +134,7 @@ export class BoardModel {
       m.friend = !!occupant && !enemy;
       m.far = across !== null && across !== undefined;
     }
-    if (app.canPlan) app.draft.moves.forEach((mv, i) => { at(indexOf(app.size, mv.to[0], mv.to[1])).dest = i + 1; });
+    if (app.canPlan) app.draft.moves.forEach((mv, i) => { if (mv.action !== "delay") at(indexOf(app.size, mv.to[0], mv.to[1])).dest = i + 1; });
     if (app.prefBool("show_threats") && app.viewer !== null) {
       for (const p of this.tiles.values()) if (p.side === OTHER(app.viewer)) for (const r of reachOf(app.size, p.kind, p.tile)) at(r.to).threat = true;
     }

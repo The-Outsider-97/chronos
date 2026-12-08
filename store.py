@@ -26,6 +26,9 @@ MIGRATIONS = (
     Migration(2, "quarantine for documents that failed validation", (
         "CREATE TABLE quarantine (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, key TEXT NOT NULL, reason TEXT NOT NULL, doc TEXT NOT NULL, at REAL NOT NULL)",
     )),
+    Migration(3, "portable custom opening formations", (
+        "CREATE TABLE formations (name TEXT PRIMARY KEY, doc TEXT NOT NULL, updated REAL NOT NULL)",
+    )),
 )
 
 
@@ -83,8 +86,8 @@ class Store:
 
     def latest_unfinished(self, skip: tuple[str, ...] = ()) -> str | None:
         marks = ",".join("?" for _ in skip)
-        row = self.db.row("SELECT id FROM matches WHERE phase != 'over' AND CASE WHEN json_valid(doc) THEN json_extract(doc, '$.rulesVersion') END = ?"
-                          + (f" AND id NOT IN ({marks})" if skip else "") + " ORDER BY updated DESC LIMIT 1", (RULES_VERSION, *skip))
+        row = self.db.row("SELECT id FROM matches WHERE phase != 'over' AND CASE WHEN json_valid(doc) THEN json_extract(doc, '$.rulesVersion') END IN (?, ?)"
+                          + (f" AND id NOT IN ({marks})" if skip else "") + " ORDER BY updated DESC LIMIT 1", (RULES_VERSION, "chronos.rules.v2", *skip))
         return None if row is None else str(row["id"])
 
     def scoreboard(self) -> dict[str, Any]:
@@ -146,6 +149,40 @@ class Store:
 
     def reset_models(self) -> None:
         self.db.execute("DELETE FROM opponents")
+
+    def save_formation(self, name: str, rules: R.Rules, side: int, tiles: list[int], *, previous: str | None = None) -> None:
+        if not isinstance(name, str) or not name.strip() or len(name.strip()) > 80:
+            raise R.RuleError("formation_name", "Name the formation using 1 to 80 characters.")
+        if previous is not None and (not isinstance(previous, str) or not previous.strip() or len(previous) > 80):
+            raise R.RuleError("formation_name", "The previous formation name must be valid text.")
+        clean = R.validate_formation(rules, side, tiles)
+        zone = R.deployment_zone(rules, side)
+        # Normalize orientation and board offset; one portable representation for all board sizes.
+        slots = [zone.index(t) if side == 0 else 8 - zone.index(t) for t in clean]
+        doc = {"schema": "chronos.formation.v1", "slots": slots}
+        with self.db.transaction():
+            if previous is not None and previous != name.strip():
+                if self.db.row("SELECT name FROM formations WHERE name = ?", (name.strip(),)):
+                    raise R.RuleError("formation_name", "A saved formation already has that name.")
+                if not self.db.row("SELECT name FROM formations WHERE name = ?", (previous,)):
+                    raise R.RuleError("formation_name", "The formation being renamed does not exist.")
+                self.db.execute("DELETE FROM formations WHERE name = ?", (previous,))
+            self.db.execute("INSERT OR REPLACE INTO formations (name, doc, updated) VALUES (?, ?, ?)", (name.strip(), json.dumps(doc), time.time()))
+
+    def formations(self, rules: R.Rules, side: int) -> list[dict[str, Any]]:
+        out = []
+        zone = R.deployment_zone(rules, side)
+        for row in self.db.rows("SELECT name, doc FROM formations ORDER BY name"):
+            try:
+                doc = json.loads(row["doc"])
+                slots = doc["slots"]
+                if doc.get("schema") != "chronos.formation.v1" or len(slots) != 9 or any(type(c) is not int for c in slots) or set(slots) != set(range(9)):
+                    raise ValueError("invalid portable positions")
+                tiles = [zone[c if side == 0 else 8 - c] for c in slots]
+                out.append({"name": row["name"], "pieces": R.formation_view(rules, side, tiles)})
+            except (ValueError, KeyError, TypeError) as exc:
+                raise R.RuleError("formation_store", f"Saved formation {row['name']!r} is corrupt: {exc}") from exc
+        return out
 
     def backup(self, label: str = "manual") -> Path:
         return self.db.backup(label)

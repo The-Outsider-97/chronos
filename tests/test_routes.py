@@ -87,6 +87,16 @@ class Api(unittest.TestCase):
         cls.tmp.cleanup()
 
     # ------------------------------------------------------------------------------------------------------------------ helpers
+    def start_game(self, body: dict[str, Any]) -> dict[str, Any]:
+        made = self.c.data("POST", "/api/matches", body)
+        view = made["match"]
+        if view["viewer"] is not None:
+            self.assertEqual(view["phase"], "deployment")
+            side = view["viewer"]
+            self.assertTrue(all(p["tile"] < 0 for p in view["board"]["pieces"] if p["side"] != side))
+            return self.c.data("POST", f"/api/matches/{view['id']}/deployment", {"side": side, "formation": "classic", "confirmed": True})
+        return made
+
     def rookie_plan(self, match_id: str, side: int) -> list[dict[str, Any]]:
         with self.app.lock:
             m = self.app.get(match_id)
@@ -115,7 +125,7 @@ class Api(unittest.TestCase):
     def test_bootstrap_describes_the_game_and_the_modes(self) -> None:
         boot = self.c.data("GET", "/api/bootstrap")
         modes = {m["key"] for m in boot["modes"]}
-        self.assertEqual(modes, {"player-slai", "npc-slai", "player-npc"})
+        self.assertEqual(modes, {"player-slai", "npc-slai", "player-npc", "slai-slai"})
         self.assertEqual(boot["rules"]["movesPerTurn"], 5)
         self.assertEqual(boot["rules"]["lineup"], ["scout", "scout", "scout", "warden", "strategos", "warden", "scout", "scout", "scout"])
         self.assertEqual(boot["sizes"], [9, 11, 13])
@@ -152,7 +162,7 @@ class Api(unittest.TestCase):
 
     # ------------------------------------------------------------------------------------------------------------------ player v. SLAI
     def test_player_v_slai_a_full_game_over_http(self) -> None:
-        made = self.c.data("POST", "/api/matches", {"mode": "player-slai", "side": 0, "size": 9})["match"]
+        made = self.start_game({"mode": "player-slai", "side": 0, "size": 9})["match"]
         mid = made["id"]
         self.assertEqual((made["mode"], made["phase"], made["viewer"]), ("player-slai", "planning", 0))
         self.assertEqual(made["planned"], [False, False])
@@ -169,7 +179,7 @@ class Api(unittest.TestCase):
         self.assertGreaterEqual(self.c.data("GET", "/api/matches")["scoreboard"]["games"], 1)
 
     def test_a_plan_is_checked_by_the_rules_and_the_error_names_the_rule(self) -> None:
-        mid = self.c.data("POST", "/api/matches", {"mode": "player-slai", "side": 0})["match"]["id"]
+        mid = self.start_game({"mode": "player-slai", "side": 0})["match"]["id"]
         err = self.c.error("POST", f"/api/matches/{mid}/plan", {"side": 0, "plan": []}, 400)
         self.assertIn("rule", err.get("details", {}))
         err = self.c.error("POST", f"/api/matches/{mid}/plan", {"side": 0, "plan": [{"piece": "A1", "to": [8, 8]}]}, 400)
@@ -179,18 +189,18 @@ class Api(unittest.TestCase):
         self.assertEqual(self.c.data("GET", f"/api/matches/{mid}")["match"]["history"], [])             # nothing was played by the failed attempts
 
     def test_the_slai_player_never_shows_a_plan_before_the_turn_is_played(self) -> None:
-        mid = self.c.data("POST", "/api/matches", {"mode": "player-slai", "side": 1})["match"]["id"]
+        mid = self.start_game({"mode": "player-slai", "side": 1})["match"]["id"]
         # SLAI is Player 1 and moves first in the table; the person is Player 2. Before the person plans nothing about SLAI's plan is public.
         view = self.c.data("GET", f"/api/matches/{mid}")["match"]
         self.assertEqual(view["planned"], [False, False])
         self.assertEqual(view["history"], [])
         self.assertNotIn("plans", view)
         status, raw = self.c.call("GET", f"/api/matches/{mid}/export", raw=True)
-        self.assertEqual(status, 200)
+        self.assertEqual(status, 409)
         self.assertNotIn(b'"plans"', raw)                                                               # an export holds played turns, never a pending plan
 
     def test_advice_uses_public_information_and_changes_nothing(self) -> None:
-        mid = self.c.data("POST", "/api/matches", {"mode": "player-slai", "side": 0})["match"]["id"]
+        mid = self.start_game({"mode": "player-slai", "side": 0})["match"]["id"]
         out = self.c.data("POST", f"/api/matches/{mid}/advice", {"side": 0})
         self.assertIn("plan", out)
         R.validate_plan(self.app.get(mid).state, 0, R.parse_plan(self.app.get(mid).state, 0, out["plan"]))
@@ -209,7 +219,7 @@ class Api(unittest.TestCase):
 
     def strategoi_meet(self, npc_choice: str) -> str:
         """A player-v-NPC game on an open board where my A5 and the NPC's B5 both step onto the same tile in slot 1 (both fall)."""
-        mid = self.c.data("POST", "/api/matches", {"mode": "player-npc", "side": 0, "npcLevel": "veteran"})["match"]["id"]
+        mid = self.start_game({"mode": "player-npc", "side": 0, "npcLevel": "veteran"})["match"]["id"]
         pos = [-1] * 18
         for p, (r, c) in {"A1": (0, 0), "A2": (0, 1), "A3": (0, 2), "A4": (0, 3), "A5": (3, 4), "B1": (8, 0), "B2": (8, 1), "B3": (8, 2), "B4": (8, 3), "B5": (5, 4)}.items():
             pos[R.piece_from_id(p)] = r * 9 + c
@@ -247,14 +257,14 @@ class Api(unittest.TestCase):
         self.assertEqual((done["phase"], done["outcome"]["kind"]), ("over", "draw"))
 
     def test_choosing_when_there_is_nothing_to_choose(self) -> None:
-        mid = self.c.data("POST", "/api/matches", {"mode": "player-npc", "side": 0, "npcLevel": "veteran"})["match"]["id"]
+        mid = self.start_game({"mode": "player-npc", "side": 0, "npcLevel": "veteran"})["match"]["id"]
         err = self.c.error("POST", f"/api/matches/{mid}/choice", {"side": 0, "choice": "continue"}, 400)
         self.assertIn("rule", err.get("details", {}))
         self.c.error("POST", f"/api/matches/{mid}/choice", {"side": 0, "choice": 7}, 400)
 
     # ------------------------------------------------------------------------------------------------------------------ NPC v. SLAI
     def test_npc_v_slai_runs_by_itself(self) -> None:
-        made = self.c.data("POST", "/api/matches", {"mode": "npc-slai", "side": 0, "npcLevel": "rookie"})["match"]
+        made = self.start_game({"mode": "npc-slai", "side": 0, "npcLevel": "rookie"})["match"]
         mid = made["id"]
         self.assertIsNone(made["viewer"])
         out = self.c.data("POST", f"/api/matches/{mid}/step", {})
@@ -265,13 +275,13 @@ class Api(unittest.TestCase):
         self.c.error("POST", f"/api/matches/{mid}/auto", {"turns": 0}, 400)
 
     def test_a_person_cannot_step_a_game_with_a_person_in_it(self) -> None:
-        mid = self.c.data("POST", "/api/matches", {"mode": "player-npc", "side": 0})["match"]["id"]
+        mid = self.start_game({"mode": "player-npc", "side": 0})["match"]["id"]
         self.c.error("POST", f"/api/matches/{mid}/step", {}, 409)
         self.c.error("POST", f"/api/matches/{mid}/auto", {"turns": 2}, 409)
 
     # ------------------------------------------------------------------------------------------------------------------ player v. NPC
     def test_player_v_npc_game_and_resigning(self) -> None:
-        made = self.c.data("POST", "/api/matches", {"mode": "player-npc", "side": 1, "npcLevel": "veteran"})["match"]
+        made = self.start_game({"mode": "player-npc", "side": 1, "npcLevel": "veteran"})["match"]
         mid = made["id"]
         self.assertEqual(made["viewer"], 1)
         self.assertEqual([s["kind"] for s in made["seats"]], ["npc", "player"])
@@ -283,7 +293,7 @@ class Api(unittest.TestCase):
 
     def test_board_sizes_and_bad_arguments(self) -> None:
         for size in (11, 13):
-            made = self.c.data("POST", "/api/matches", {"mode": "player-npc", "size": size})["match"]
+            made = self.start_game({"mode": "player-npc", "size": size})["match"]
             self.assertEqual(made["rules"]["size"], size)
         self.c.error("POST", "/api/matches", {"mode": "chess"}, 400)
         self.c.error("POST", "/api/matches", {"mode": "player-npc", "size": 4}, 400)
@@ -292,14 +302,15 @@ class Api(unittest.TestCase):
 
     # ------------------------------------------------------------------------------------------------------------------ history, export, selection
     def test_games_are_listed_selected_exported_and_deleted(self) -> None:
-        mid = self.c.data("POST", "/api/matches", {"mode": "npc-slai", "npcLevel": "rookie"})["match"]["id"]
+        mid = self.start_game({"mode": "npc-slai", "npcLevel": "rookie"})["match"]["id"]
         self.c.data("POST", f"/api/matches/{mid}/auto", {"turns": 2})
         listing = self.c.data("GET", "/api/matches")
         self.assertIn(mid, [g["id"] for g in listing["matches"]])
+        self.c.data("POST", f"/api/matches/{mid}/auto", {"turns": 60})
         status, raw = self.c.call("GET", f"/api/matches/{mid}/export", raw=True)
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(raw)["format"], "chronos.game.v1")
-        other = self.c.data("POST", "/api/matches", {"mode": "player-npc"})["match"]["id"]
+        other = self.start_game({"mode": "player-npc"})["match"]["id"]
         self.assertEqual(self.c.data("GET", "/api/matches/current")["match"]["id"], other)
         self.assertEqual(self.c.data("POST", f"/api/matches/{mid}/select", {})["match"]["id"], mid)
         self.assertEqual(self.c.data("GET", "/api/matches/current")["match"]["id"], mid)
@@ -307,7 +318,7 @@ class Api(unittest.TestCase):
         self.c.error("GET", f"/api/matches/{other}", None, 404)
 
     def test_a_game_survives_a_restart(self) -> None:
-        mid = self.c.data("POST", "/api/matches", {"mode": "player-npc", "side": 0})["match"]["id"]
+        mid = self.start_game({"mode": "player-npc", "side": 0})["match"]["id"]
         self.c.data("POST", f"/api/matches/{mid}/plan", {"side": 0, "plan": self.rookie_plan(mid, 0)})
         before = self.c.data("GET", f"/api/matches/{mid}")["match"]
         with self.app.lock:
@@ -324,7 +335,7 @@ class Api(unittest.TestCase):
         self.c.error("PUT", "/api/learning", {"mode": "turbo"}, 400)
         lrn = self.c.data("PUT", "/api/learning", {"mode": "train"})
         self.assertEqual(lrn["mode"], "train")
-        mid = self.c.data("POST", "/api/matches", {"mode": "npc-slai", "npcLevel": "rookie"})["match"]["id"]
+        mid = self.start_game({"mode": "npc-slai", "npcLevel": "rookie"})["match"]["id"]
         self.c.data("POST", f"/api/matches/{mid}/auto", {"turns": 60})
         flushed = self.c.data("POST", "/api/learning/flush", {})
         self.assertIn("status", flushed)

@@ -4,13 +4,14 @@ This page says what the SLAI player does, which SLAI services it uses, how it le
 SLAI (an external learner, a governed knowledge repository, guarded agents, honest stage reporting) and reuses `applications/tools` for everything that is not
 about the game.
 
-## Three ways to play
+## Supported modes
 
 | Mode | Player 1 | Player 2 | What it is for |
 | --- | --- | --- | --- |
 | **Player v. SLAI** | you or SLAI (your choice) | the other | The real thing: SLAI reads you, searches and learns from the result. |
 | **NPC v. SLAI** | SLAI or the NPC (your choice) | the other | Watch SLAI against a scripted opponent (Rookie, Regular, Veteran): step one turn, or play to the end. Good for seeing it adapt, and for training. |
 | **Player v. NPC** | you or the NPC | the other | A game against a scripted opponent, without SLAI. |
+| **SLAI v. SLAI** | SLAI | SLAI | Independent deployment and simultaneous self-play. |
 
 ## What the SLAI player does on a turn
 
@@ -57,7 +58,7 @@ the path of a decision.
 Learning is SLAI's own service, not a copy: a residual-softmax policy trained by REINFORCE, a transition store and hashed atomic checkpoints. Chronos owns only what is
 specific to the game (`learner.py`):
 
-* **What the policy sees.** 24 features of the public position and of the opponent model (`FEATURES`). The opponent's *plan* is never a feature.
+* **What the policy sees.** 43 features of the public position and of the opponent model (`FEATURES`). The opponent's *plan* is never a feature.
 * **What it chooses.** One style of play, restricted by an action mask (the HTN-feasible styles).
 * **Reward.** The result (+1 win, −1 loss, 0 draw) plus a small *potential-based* shaping term from the side's own position (so shaping cannot change which policy is best).
 * **Identity.** A fingerprint of the feature and style definitions is part of the checkpoint. Weights are never loaded under a schema that means something else.
@@ -117,3 +118,19 @@ shown as working. `python -m applications.chronos --check` lists the same facts 
   governed knowledge repository, the Collaborative and Observability agents, the HTTP server and the web client) was run for real. On your machine `--check` and the
   SLAI panel say which stages are real.
 * The Windows desktop run (launching from the folder with SLAI's own virtual environment, and a Tauri window if you add one) was not exercised here.
+
+## Formations, budgets and temporal actions
+
+The seven style actions are unchanged. The conditioned 43-feature schema includes the movement budget, delay eligibility, observed delay rate and both revealed formations. `chronos.learning.v3` fingerprints bind the feature/action and formation definitions; old models are kept separate. Opponent-model keys and evaluation caches bind the complete rule configuration. Batch experiment identities include movement limits, delays, formations and custom slots.
+
+Blind formation selection receives no private match commitment. Search considers validated temporal candidates, including interceptions made possible when a crossed tile is vacated in an earlier slot. Delay candidates must improve their movement-only parent to remain eligible. The opponent model observes only revealed plans and learns delay and slot-kind frequencies.
+
+`slai.lookahead_turns` enables a bounded simultaneous heuristic continuation (default 2). The solver retains its restricted matrix and mixed strategy; no MCTS, CMAB, PSRO, double-oracle or whole-game equilibrium guarantee is claimed. [Implementation, exact complexity and actual experiments](STRATEGIC_EXPANSION.md) document these boundaries.
+
+Headless batches accept `--moves-per-turn 3|4|5|6`, `--tactical-delays`, `--max-delays 0|1`, `--formations` (named, custom or adaptive), and `--custom-slots` (nine portable slot indices). Self-play now uses the explicit `slai-slai` mode, including persistence validation. Example from the SLAI root:
+
+```powershell
+python -m applications.chronos.training --data-dir chronos-experiments --mode train --memory-policy --games 24 --moves-per-turn 6 --tactical-delays --formations classic central_concentration distributed_defence flank_reinforcement strategos_protection --opponents rookie regular veteran self
+```
+
+`--memory-policy` is an explicit in-memory mechanics experiment: it does not establish durable checkpoint restoration or held-out learned-policy improvement. For durable training, omit it and verify SLAI's checkpoint readiness first.

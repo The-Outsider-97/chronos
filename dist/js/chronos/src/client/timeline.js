@@ -1,4 +1,4 @@
-/** The temporal timeline: one slot per move the active rules allow in a turn (five by default). While planning it shows the person's own moves (reorder, remove) and a "?" for the other side; after a turn it shows both
+/** The temporal timeline: one execution slot per active rule budget (five by default). While planning it shows the person's own moves (reorder, remove) and a "?" for the other side; after a turn it shows both
  *  sides' revealed moves and what became of each, and follows the playback. Past turns can be browsed. */
 import { h } from "../../../tools/web/src/dom.js";
 import { glyph } from "../../../tools/web/src/icons.js";
@@ -32,27 +32,31 @@ export class Timeline {
                 const mv = app.draft.moves[i];
                 slot.classList.toggle("empty", !mv);
                 if (mv) {
+                    const delay = mv.action === "delay";
+                    slot.classList.toggle("tactical-delay", delay);
                     const piece = m.board.pieces.find((p) => p.id === mv.piece);
                     const to = indexOf(size, mv.to[0], mv.to[1]);
-                    slot.appendChild(h("div", { class: "line" }, this.token(app.viewer, mv.piece, `${piece?.kind ?? ""}`), h("span", { class: "arrow-text", text: "→" }), h("b", { text: tileName(size, to) })));
+                    slot.appendChild(h("div", { class: "line" }, this.token(app.viewer, delay ? "⏳" : mv.piece, delay ? "Tactical delay: intentionally empty execution slot" : `${piece?.kind ?? ""}`), h("b", { text: delay ? "Delay" : tileName(size, to) })));
                     slot.appendChild(h("div", { class: "mini" }, h("button", { class: "iconbtn tiny", type: "button", attrs: { "aria-label": `Move ${mv.piece} earlier` }, disabled: i === 0, on: { click: () => { app.draft.shift(mv.piece, -1); app.changed(); } } }, glyph("chevron-left")), h("button", { class: "iconbtn tiny", type: "button", attrs: { "aria-label": `Move ${mv.piece} later` }, disabled: i >= app.draft.length - 1, on: { click: () => { app.draft.shift(mv.piece, 1); app.changed(); } } }, glyph("chevron-right")), h("button", { class: "iconbtn tiny", type: "button", attrs: { "aria-label": `Remove ${mv.piece}'s move` }, on: { click: () => { app.draft.remove(mv.piece); app.changed(); } } }, glyph("close"))));
                 }
                 else
-                    slot.appendChild(h("span", { class: "hint-text", text: i === app.draft.length ? "next move" : "" }));
+                    slot.appendChild(h("span", { class: "hint-text", text: i === app.draft.length ? "Next order" : "Unused" }));
                 slot.appendChild(h("div", { class: "line foe" }, this.token(app.viewer === 0 ? 1 : 0, "?", "Hidden until the turn is played", " hidden")));
             }
             else if (record) {
-                const data = record.slots[i];
-                const shown = !!data && i < upto;
-                slot.classList.toggle("now", !!app.playback && i + 1 === upto);
+                const whole = app.history.find((turn) => turn.turn === record.turn) ?? record;
+                const data = whole.slots.find((resolved) => resolved.slot === i);
+                const start = record.slots[0]?.slot ?? 0;
+                const shown = !!data && i < start + upto;
+                slot.classList.toggle("now", !!app.playback && i + 1 === start + upto);
                 slot.classList.toggle("future", !shown && !!app.playback);
                 for (const side of [0, 1]) {
                     const mv = shown ? data?.moves.find((q) => q.side === side) : undefined;
                     const planned = record.plans[side]?.[i];
                     if (mv)
-                        slot.appendChild(h("div", { class: `line outcome-${mv.outcome}` }, this.token(side, mv.piece, SIDE_NAME[side]), h("span", { class: "outcome-text", text: `${OUTCOME_TEXT[mv.outcome] ?? mv.outcome} ${tileName(size, mv.to)}` })));
+                        slot.appendChild(h("div", { class: `line outcome-${mv.outcome}` }, this.token(side, mv.outcome === "delay" ? "⏳" : mv.piece, SIDE_NAME[side]), h("span", { class: "outcome-text", text: mv.outcome === "delay" ? "Delay" : `${OUTCOME_TEXT[mv.outcome] ?? mv.outcome} ${tileName(size, mv.to)}` })));
                     else if (planned && !app.playback)
-                        slot.appendChild(h("div", { class: "line" }, this.token(side, planned.piece, SIDE_NAME[side]), h("span", { class: "outcome-text", text: `→ ${tileName(size, indexOf(size, planned.to[0], planned.to[1]))}` })));
+                        slot.appendChild(h("div", { class: "line" }, this.token(side, planned.action === "delay" ? "⏳" : planned.piece, SIDE_NAME[side]), h("span", { class: "outcome-text", text: planned.action === "delay" ? "Delay" : tileName(size, indexOf(size, planned.to[0], planned.to[1])) })));
                     else if (!shown && app.playback)
                         slot.appendChild(h("div", { class: "line foe" }, this.token(side, "?", "Not yet played", " hidden")));
                 }
