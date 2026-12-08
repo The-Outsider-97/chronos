@@ -84,7 +84,8 @@ class Heuristics(unittest.TestCase):
         plan = build_plan(Ctx(st, 0), "core_rush", rng, noise=0.0)
         self.assertEqual(len(plan), 5)
         after = st.copy()
-        R.resolve_turn(after, [plan, []], log=False)
+        # A legal order into a friendly-occupied tile is cancelled, leaving the opponent still.
+        R.resolve_turn(after, [plan, [(9, st.pos[10])]], log=False)
         self.assertGreater(evaluate(after, 0), evaluate(st, 0))
 
     def test_evaluation_is_exact_for_finished_games_and_bounded_otherwise(self) -> None:
@@ -115,7 +116,7 @@ class SearchTests(unittest.TestCase):
         st = position({"A1": (3, 3), "B1": (5, 3), "A5": (0, 4), "B5": (8, 4)})
         v, lost, decided = simulate(st, 0, [(R.piece_from_id("A1"), T(4, 3))], [(R.piece_from_id("B1"), T(4, 3))])
         self.assertEqual((lost, decided), (False, 0))                                          # a Scout-for-Scout trade decides nothing
-        v2, lost2, decided2 = simulate(st, 0, [(R.piece_from_id("A5"), T(1, 4))], [(R.piece_from_id("B1"), T(5, 3))])
+        v2, lost2, decided2 = simulate(st, 0, [(R.piece_from_id("A5"), T(1, 4))], [(R.piece_from_id("B1"), T(6, 3))])
         self.assertEqual(lost2, False)
         st2 = position({"A5": (2, 4), "B1": (4, 4), "B5": (8, 4)})
         v3, lost3, decided3 = simulate(st2, 0, [(R.piece_from_id("A1"), T(1, 0))], [(R.piece_from_id("B1"), T(2, 4))])

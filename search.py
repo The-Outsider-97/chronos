@@ -60,9 +60,11 @@ class SearchResult:
     gap: float | None = None                                    # ``security_upper - security``: how far the fictitious-play mix may be from the restricted game's value
     allowed: tuple[str, ...] = ()                               # the styles the caller supplied: every candidate's style is one of them
     stratified_columns: int = 0                                 # opponent columns built as one deterministic plan per style (coverage); the rest are sampled from the model
+    lookahead_turns: int = 1
 
 
-def simulate(state: State, side: int, plan: Sequence[Move], foe_plan: Sequence[Move], *, evaluation_cache: dict[tuple[Any, ...], float] | None = None) -> tuple[float, bool, int]:
+def simulate(state: State, side: int, plan: Sequence[Move], foe_plan: Sequence[Move], *, evaluation_cache: dict[tuple[Any, ...], float] | None = None,
+             lookahead_turns: int = 1) -> tuple[float, bool, int]:
     """Resolve one turn of ``plan`` against ``foe_plan`` on a copy of ``state``. Returns (value for ``side``, own Strategos lost, +1 won / -1 lost / 0 undecided)."""
     st = state.copy()
     plans: list[Sequence[Move]] = [(), ()]
@@ -81,13 +83,19 @@ def simulate(state: State, side: int, plan: Sequence[Move], foe_plan: Sequence[M
     if end is not None and end.kind in ("win", "draw"):
         decided = 0 if end.winner is None else (1 if end.winner == side else -1)
         return evaluate(st, side, end), lost, decided
-    if evaluation_cache is None:
-        return evaluate(st, side), lost, 0
-    key = (*st.key(), st.turn, st.strategoi_gone, st.sudden_death)
-    value = evaluation_cache.get(key)
+    key = (st.rules.fingerprint(), side, *st.key(), st.turn, st.strategoi_gone, st.sudden_death, lookahead_turns)
+    value = evaluation_cache.get(key) if evaluation_cache is not None else None
     if value is None:
         value = evaluate(st, side)
-        if len(evaluation_cache) < 4096:
+        if lookahead_turns > 1:
+            # Bounded deterministic simultaneous continuation. This is a heuristic horizon extension,
+            # not MCTS or a best-response guarantee. Both sides see only the same revealed position.
+            st.turn += 1
+            continuations = [build_plan(Ctx(st, s), "core_hold" if st.core_points()[s] else "core_rush", random.Random(0), noise=0.0,
+                                        moves=st.rules.moves_per_turn) for s in (0, 1)]
+            future, _, _ = simulate(st, side, continuations[side], continuations[1-side], evaluation_cache=evaluation_cache, lookahead_turns=lookahead_turns-1)
+            value = 0.5 * value + 0.5 * future
+        if evaluation_cache is not None and len(evaluation_cache) < 4096:
             evaluation_cache[key] = value
     return value, lost, 0
 
@@ -168,10 +176,38 @@ def make_candidates(ctx: Ctx, styles: Sequence[str], per_style: int, rng: random
             out.append(Candidate(plan, label, key, note=note))
 
     # Give every feasible style a deterministic candidate before spending budget on noisy variants.
-    for k in range(max(1, per_style)):
+    for k in range(1 if ctx.rules.tactical_delays else max(1, per_style)):
         for style in styles:
             add(build_plan(ctx, style, rng, noise=0.0) if k == 0 else
                 build_plan(ctx, style, rng, moves=STYLE_MOVES[style] + rng.choice((-1, 0, 0, 1))), style)
+    if ctx.rules.tactical_delays and ctx.rules.max_delays:
+        low, _ = R.required_moves(ctx.state, ctx.side)
+        filler = build_plan(ctx, styles[0], rng, noise=0.0)
+        tactical = []
+        for piece in ctx.alive:
+            for dst, mid in R.reach(ctx.size, R.kind_of(piece), ctx.state.pos[piece]):
+                blocker = ctx.state.cell[mid] if mid >= 0 else -1
+                target = ctx.state.cell[dst]
+                if (blocker >= 0 and R.owner_of(blocker) != ctx.side) or (target >= 0 and R.owner_of(target) != ctx.side):
+                    priority = (int(blocker >= 0 and R.kind_of(blocker) == R.STRATEGOS) + int(target >= 0 and R.kind_of(target) == R.STRATEGOS),
+                                R.modifier(ctx.rules, dst))
+                    tactical.append((priority, piece, dst))
+        for _, piece, dst in sorted(tactical, reverse=True)[:8]:
+            plain = [(piece, dst)] + [mv for mv in filler if mv[0] != piece][:max(0, low-1)]
+            add(plain, "hunt", tactic=True)
+            for delayed in R.delay_variants(ctx.state, ctx.side, plain):
+                add(delayed, "hunt", tactic=True)
+    # Bounded temporal expansion: one deterministic base per style, one shorter base when a full
+    # movement plan leaves no delay slot, and every eligible single-delay insertion. Never enumerate
+    # all piece permutations or destination products in ordinary positions.
+    for style in styles:
+        if ctx.rules.moves_per_turn == 6:
+            add(build_plan(ctx, style, rng, noise=0.0, moves=ctx.rules.moves_per_turn), style)
+        if ctx.rules.tactical_delays and ctx.rules.max_delays:
+            base_temporal = build_plan(ctx, style, rng, noise=0.0, moves=ctx.rules.moves_per_turn - 1)
+            add(base_temporal, style)
+            for temporal in R.delay_variants(ctx.state, ctx.side, base_temporal):
+                add(temporal, style)
     # Put possible immediate scoring wins and Strategos strikes first, then let the exact
     # simultaneous simulations reject plans that only work against an idle opponent.
     base = build_plan(ctx, "core_rush", rng, noise=0.0)
@@ -197,6 +233,9 @@ def make_candidates(ctx: Ctx, styles: Sequence[str], per_style: int, rng: random
                 add([(piece, dst)] + [mv for mv in base if mv[0] != piece], "core_rush", tactic=True)
     if "probe" in styles:
         add(random_plan(ctx.state, ctx.side, rng, 1), "probe")                      # a quiet option on the table whenever the caller allows probing
+    for _ in range(1, max(1, per_style)) if ctx.rules.tactical_delays else ():
+        for style in styles:
+            add(build_plan(ctx, style, rng, moves=STYLE_MOVES[style] + rng.choice((-1, 0, 0, 1))), style)
     return out
 
 
@@ -206,7 +245,7 @@ def reorder_variants(c: Candidate, rng: random.Random, n: int) -> list[Candidate
     for _ in range(n):
         plan = c.plan[:]
         rng.shuffle(plan)
-        if tuple(plan) != c.key:
+        if plan and plan[-1] != R.DELAY and tuple(plan) != c.key:
             out.append(Candidate(plan, c.style, tuple(plan), note=c.note))
     return out
 
@@ -215,18 +254,22 @@ def small_plan_space(state: State, side: int, limit: int = 64) -> list[list[Move
     """All legal plans only when the complete space is small. Never treat a partial list as exhaustive."""
     pieces = state.alive(side)
     low, high = R.required_moves(state, side)
-    if not pieces or low != high or len(pieces) > 2:
+    if not pieces or low != high or len(pieces) > 2 or len(pieces) != high:
         return None
     options = [R.legal_destinations(state, p) for p in pieces]
-    count = math.factorial(len(pieces)) * math.prod(len(ds) for ds in options)
+    count = R.plan_complexity(state, side)["legalPlans"]
     if count > limit:
         return None
-    return [list(order) for destinations in product(*options)
-            for order in permutations(zip(pieces, destinations))]
+    plain = [list(order) for destinations in product(*options) for order in permutations(zip(pieces, destinations))]
+    return [candidate for plan in plain for candidate in [plan, *R.delay_variants(state, side, plan)]]
 
 
 def run_search(state: State, side: int, model: OpponentModel, styles: Sequence[str], rng: random.Random, *, per_style: int = 4, samples: int = 20,
-               time_limit_s: float = 1.2, reorder_top: int = 3) -> SearchResult:
+               time_limit_s: float = 1.2, reorder_top: int = 3, lookahead_turns: int = 1, candidate_limit: int = 48) -> SearchResult:
+    if type(lookahead_turns) is not int or lookahead_turns not in (1, 2):
+        raise ValueError("lookahead_turns is 1 or 2")
+    if type(candidate_limit) is not int or candidate_limit < 1:
+        raise ValueError("candidate_limit is a positive integer")
     if not styles:
         raise ValueError("run_search needs at least one allowed style")
     allowed = tuple(s for s in STYLES if s in styles)
@@ -245,8 +288,19 @@ def run_search(state: State, side: int, model: OpponentModel, styles: Sequence[s
     complete = small_plan_space(state, 1 - side)
     if complete is not None:
         cols = complete
+    elif state.rules.tactical_delays:
+        # Reserve a portion of the existing column budget for temporal counterplans.
+        temporal_cols = [p for base in cols[:coverage] for p in R.delay_variants(state, 1 - side, base)]
+        if not temporal_cols:
+            base = build_plan(foe_ctx, ranked[0], rng, noise=0.0, moves=state.rules.moves_per_turn - 1)
+            temporal_cols = R.delay_variants(state, 1 - side, base)
+        reserve = min(len(temporal_cols), max(1, samples // 3), max(0, len(cols) - coverage))
+        if reserve:
+            cols[-reserve:] = temporal_cols[:reserve]
     cols = [c for c in cols if c] or [random_plan(state, 1 - side, rng)]
-    cands = make_candidates(ctx, styles, per_style, rng)
+    # Keep every deterministic style before expansion; larger slot budgets receive a bounded
+    # proportional candidate allowance. This caps the matrix independently of the raw plan count.
+    cands = make_candidates(ctx, styles, per_style, rng)[:min(candidate_limit, max(len(styles), 8 * state.rules.moves_per_turn))]
     sims, truncated = 0, False
     pair_cache: dict[tuple[tuple[Move, ...], tuple[Move, ...]], tuple[float, bool, int]] = {}
     evaluation_cache: dict[tuple[Any, ...], float] = {}
@@ -263,7 +317,7 @@ def run_search(state: State, side: int, model: OpponentModel, styles: Sequence[s
                 key = c.key, tuple(fp)
                 cached = pair_cache.get(key)
                 if cached is None:
-                    cached = simulate(state, side, c.plan, fp, evaluation_cache=evaluation_cache)
+                    cached = simulate(state, side, c.plan, fp, evaluation_cache=evaluation_cache, lookahead_turns=lookahead_turns)
                     if len(pair_cache) < 4096:
                         pair_cache[key] = cached
                     sims += 1
@@ -301,7 +355,8 @@ def run_search(state: State, side: int, model: OpponentModel, styles: Sequence[s
     else:
         mix, security = [1.0] * len(done), done[0].worst
     return SearchResult(done, len(cols), sims, (time.perf_counter() - t0) * 1000.0, mix, security, truncated, cache_hits, len(evaluation_cache), complete is not None,
-                        security_upper=upper, gap=None if upper is None else max(0.0, upper - security), allowed=allowed, stratified_columns=0 if complete is not None else coverage)
+                        security_upper=upper, gap=None if upper is None else max(0.0, upper - security), allowed=allowed,
+                        stratified_columns=0 if complete is not None else coverage, lookahead_turns=lookahead_turns)
 
 
 def choose(result: SearchResult, rng: random.Random, *, confidence: float, chosen_style: str | None, style_bonus: float, temperature: float = 0.06,
@@ -325,6 +380,19 @@ def choose(result: SearchResult, rng: random.Random, *, confidence: float, chose
     sampled_wins = [i for i in finite if cands[i].win == 1.0]
     sampled_safe = [i for i in finite if cands[i].lose == 0.0]
     eligible = set(sampled_wins or sampled_safe or finite)
+    # An empty slot has an opportunity cost. Keep a delay only when the simultaneous simulations
+    # improve its corresponding movement-only plan (or the best available movement-only fallback).
+    plain = [i for i in finite if R.DELAY not in cands[i].plan]
+    for i in list(eligible):
+        c = cands[i]
+        if R.DELAY not in c.plan or not plain:
+            continue
+        parent = next((j for j in plain if cands[j].plan == R.movement_orders(c.plan)), max(plain, key=lambda j: cands[j].mean))
+        b = cands[parent]
+        if 0.75 * c.mean + 0.25 * c.worst <= 0.75 * b.mean + 0.25 * b.worst + 0.002:
+            eligible.discard(i)
+    if not eligible:
+        eligible = set(plain or finite)
     lam = min(0.8, max(0.15, 0.7 * (1.0 - confidence) + 0.15))
     best_value = max(cands[i].mean for i in finite)
     overridden = False

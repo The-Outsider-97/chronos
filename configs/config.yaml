@@ -6,11 +6,14 @@ app:
   games_kept: 40               # finished games kept ready in memory (all are in the database)
   max_auto_turns: 60           # most turns one "auto-play" request may run (NPC v. SLAI)
   max_turns: 40                # a game still undecided after this many turns is adjudicated (core points, then centre, then material)
-  moves_per_turn: 5            # moves in a plan
+  moves_per_turn: 5            # shared execution-slot limit: 3, 4, 5 or 6 (set before each match)
+  tactical_delays: false       # at most one explicit non-trailing empty execution slot
+  max_delays: 1                # central delay allowance (0 or 1); movements remain mandatory below the slot limit
   win_points: 5                # core points that win
   backups_kept: 8              # automatic database backups to keep
   seed: 0                      # 0 = a different seed every run; any other number makes the NPC and the SLAI player repeatable
 slai:
+  lookahead_turns: 2           # bounded simultaneous heuristic continuation; 1 disables the extra horizon
   samples: 28                  # opponent plans sampled per decision
   per_style: 5                 # candidate plans built per style of play
   style_bonus: 0.07            # how much the learner's chosen style is favoured in the final choice

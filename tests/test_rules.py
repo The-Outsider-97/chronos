@@ -167,14 +167,17 @@ class Slots(unittest.TestCase):
         s = empty()
         a, b = put(s, "A1", 2, 2), put(s, "A2", 2, 3)
         put(s, "A5", 0, 4), put(s, "B5", 8, 4)
-        res = R.resolve_turn(s, [[(a, T(3, 3)), (b, T(3, 3))], []])
-        self.assertEqual([m["outcome"] for sl in res.slots for m in sl["moves"]], [R.MOVED, R.CANCELLED])
+        put(s, "A7", 0, 0), put(s, "A8", 0, 8)  # five pieces permit a partial movement plan
+        res = R.resolve_turn(s, [[(a, T(3, 3)), (b, T(3, 3))], [(R.strategos_of(1), T(8, 5))]])
+        self.assertEqual([m["outcome"] for sl in res.slots for m in sl["moves"] if m["side"] == 0], [R.MOVED, R.CANCELLED])
         self.assertEqual((s.pos[a], s.pos[b]), (T(3, 3), T(2, 3)))
 
     def test_a_tile_after_a_clash_is_free(self) -> None:
         s = empty()
         a, b, c = put(s, "A1", 3, 3), put(s, "A2", 3, 5), put(s, "B1", 5, 3)
         put(s, "A5", 0, 4), put(s, "B5", 8, 4)
+        put(s, "A7", 0, 0), put(s, "A8", 0, 8)
+        put(s, "B7", 8, 0), put(s, "B8", 8, 1), put(s, "B9", 8, 8)
         res = R.resolve_turn(s, [[(a, T(4, 3)), (b, T(4, 4))], [(c, T(4, 3))]])
         self.assertEqual(sorted(res.slots[0]["eliminated"]), ["A1", "B1"])
         self.assertEqual(s.pos[b], T(4, 4))
@@ -184,6 +187,8 @@ class Slots(unittest.TestCase):
         s = empty()
         a, b, c = put(s, "A1", 3, 3), put(s, "B1", 5, 3), put(s, "A2", 0, 0)
         put(s, "A5", 0, 4), put(s, "B5", 8, 4)
+        put(s, "A7", 0, 7), put(s, "A8", 0, 8)
+        put(s, "B7", 8, 0), put(s, "B8", 8, 1), put(s, "B9", 8, 8)
         res = R.resolve_turn(s, [[(c, T(1, 0)), (a, T(3, 4))], [(b, T(3, 3))]])
         first = {m["piece"]: m["outcome"] for m in res.slots[0]["moves"]}
         self.assertEqual(first["B1"], R.BRACED)                                                  # B1 lands on the stationary A1: both fall
@@ -194,6 +199,11 @@ class Slots(unittest.TestCase):
 class Strategos(unittest.TestCase):
     def base(self) -> tuple[State, int, int]:
         s = empty()
+        # Legal one-order plans need at least five surviving pieces. Harmless home-rank
+        # Scouts isolate the Strategos interaction while keeping the submitted plans legal.
+        for side, row in (("A", 0), ("B", 7)):
+            for number, col in ((2, 0), (3, 1), (7, 7), (8, 8)):
+                put(s, f"{side}{number}", row, col)
         return s, put(s, "A5", 2, 2), put(s, "B5", 6, 6)
 
     def test_strategos_eliminated_loses(self) -> None:

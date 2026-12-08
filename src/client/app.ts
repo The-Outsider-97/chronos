@@ -2,9 +2,9 @@
  *  The server is the authority on the game: this keeps what it sent, plays resolved turns back slot by slot, and never holds a plan that is not the person's own. */
 import { toast } from "../../../tools/web/src/ui.js";
 import { api, ApiError, type NewGame } from "./api.js";
-import { PlanDraft, replay, type Positions } from "./logic.js";
+import { PlanDraft, formationProblem, repositionDeployment, replay, type Positions } from "./logic.js";
 import type { BoardStyle } from "./model3d.js";
-import type { Advice, Bootstrap, Decision, MatchSummary, MatchView, Played, PlanMove, Prefs, Scoreboard, Side, SlaiStatus, TurnRecord } from "./types.js";
+import type { Advice, Bootstrap, Decision, FormationCatalog, MatchSummary, MatchView, Played, PlanMove, Prefs, Scoreboard, Side, SlaiStatus, TurnRecord } from "./types.js";
 
 export type Tab = "slai" | "log" | "scoreboard" | "games" | "settings";
 
@@ -19,6 +19,11 @@ export class App {
   decisions: Decision[] = [];
   draft = new PlanDraft(9, 5);
   selected: string | null = null;
+  formationCatalog: FormationCatalog | null = null;
+  formationPieces: PlanMove[] = [];
+  formationKey = "classic";
+  formationName = "";
+  formationPrevious: string | undefined;
   busy = false;
   playback: Playback | null = null;
   reviewing: number | null = null;                 // index into history of a past turn being looked at, null for the live position
@@ -49,6 +54,11 @@ export class App {
   get planning(): boolean { return !!this.match && this.match.phase === "planning" && this.human && !this.over; }
   get myPlanSent(): boolean { return this.viewer !== null && !!this.match?.planned[this.viewer]; }
   get canPlan(): boolean { return this.planning && !this.busy && !this.playing && !this.myPlanSent && this.reviewing === null; }
+  get canDeploy(): boolean { return this.match?.phase === "deployment" && this.viewer !== null && !this.busy && !this.match.deployment?.confirmed[this.viewer]; }
+  get canInteract(): boolean { return this.canPlan || this.canDeploy; }
+  get deploymentProblem(): string | null {
+    return this.viewer === null || !this.formationCatalog ? "Loading the deployment editor…" : formationProblem(this.formationPieces, this.formationCatalog.zone, this.size, this.viewer);
+  }
   get lastRecord(): TurnRecord | null { return this.history[this.history.length - 1] ?? null; }
   get shownRecord(): TurnRecord | null { return this.reviewing !== null ? this.history[this.reviewing] ?? null : this.playback?.record ?? this.lastRecord; }
   get reveal(): boolean { return this.reviewing !== null || this.playback !== null || !this.canPlan; }
@@ -88,7 +98,12 @@ export class App {
     this.match = match;
     this.history = match.history.slice();
     this.decisions = match.decisions.slice();
-    this.draft = new PlanDraft(match.rules.size, match.rules.movesPerTurn);
+    this.draft = new PlanDraft(match.rules.size, match.rules.movesPerTurn, match.rules.tacticalDelays ? match.rules.maxDelays ?? 1 : 0);
+    this.formationCatalog = null;
+    this.formationPieces = match.board.pieces.filter((p) => p.side === match.viewer && p.tile >= 0).map((p) => ({ piece: p.id, to: [Math.floor(p.tile / match.rules.size), p.tile % match.rules.size] }));
+    this.formationKey = "classic";
+    this.formationPrevious = undefined;
+    if (match.phase === "deployment" && match.viewer !== null) void this.loadFormationEditor(match.id);
     this.selected = null;
     this.advice = null;
     this.reviewing = null;
@@ -115,7 +130,7 @@ export class App {
     const have = new Set(this.decisions.map((d) => `${d.turn}/${d.side}/${d.kind ?? "plan"}`));
     for (const d of view.decisions) if (!have.has(`${d.turn}/${d.side}/${d.kind ?? "plan"}`)) this.decisions.push(d);
     this.match = view;
-    this.draft = new PlanDraft(view.rules.size, view.rules.movesPerTurn);
+    this.draft = new PlanDraft(view.rules.size, view.rules.movesPerTurn, view.rules.tacticalDelays ? view.rules.maxDelays ?? 1 : 0);
     this.selected = null;
     this.advice = null;
     this.reviewing = null;
@@ -169,6 +184,39 @@ export class App {
   }
 
   // ---------------------------------------------------------------------------------------------------------------------------- actions
+  private async loadFormationEditor(id: string): Promise<void> {
+    try { const catalog = await api.formations(id); if (this.match?.id === id && this.match.phase === "deployment") { this.formationCatalog = catalog; this.changed(); } }
+    catch (error) { this.fail(error); }
+  }
+  chooseFormation(key: string): void {
+    if (!this.canDeploy) return;
+    const preset = this.formationCatalog?.predefined.find((p) => p.key === key);
+    const saved = this.formationCatalog?.saved.find((p) => `saved:${p.name}` === key);
+    if (preset || saved) this.formationPieces = (preset?.pieces ?? saved?.pieces ?? []).map((p) => ({ ...p, to: [...p.to] }));
+    this.formationPrevious = saved?.name;
+    if (saved) this.formationName = saved.name;
+    this.formationKey = key;
+    this.selected = null;
+    this.changed();
+  }
+  repositionFormation(piece: string, tile: number): void {
+    if (!this.canDeploy || !this.formationCatalog?.zone.includes(tile)) { this.fail(new Error("Deploy inside the highlighted nine-tile home rank.")); return; }
+    try { this.formationPieces = repositionDeployment(this.formationPieces, piece, tile, this.formationCatalog.zone, this.size, this.viewer!); }
+    catch (error) { this.fail(error); return; }
+    this.formationKey = "custom";
+    this.selected = null;
+    this.changed();
+  }
+  async saveFormation(rename = false): Promise<void> {
+    if (!this.match || this.viewer === null || this.deploymentProblem) return;
+    const out = await this.run(() => api.saveFormation(this.match!.id, this.viewer!, this.formationPieces, this.formationName, rename ? this.formationPrevious : undefined));
+    if (out && this.formationCatalog) { this.formationCatalog.saved = out.saved; this.formationPrevious = this.formationName.trim(); this.formationKey = `saved:${this.formationPrevious}`; this.changed(); }
+  }
+  async confirmDeployment(): Promise<void> {
+    if (!this.canDeploy || !this.match || this.viewer === null || this.deploymentProblem) return;
+    const out = await this.run(() => api.deploy(this.match!.id, this.viewer!, this.formationPieces));
+    if (out) this.adopt(out.match);
+  }
   private async run<T>(work: () => Promise<T>): Promise<T | null> {
     if (this.busy) return null;
     this.busy = true;
@@ -264,7 +312,7 @@ export class App {
   }
   useAdvice(): void {
     if (!this.advice || !this.canPlan) return;
-    this.draft.load(this.advice.plan as PlanMove[]);
+    if (!this.draft.load(this.advice.plan as PlanMove[])) { this.fail(new Error("The suggested plan is incompatible with this match's slot and delay rules.")); return; }
     this.selected = null;
     this.changed();
   }

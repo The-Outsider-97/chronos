@@ -13,10 +13,10 @@ from . import rules as R
 from .rules import Move, Outcome, Rules, State
 from .seeds import LEGACY_STREAM, STREAM
 
-MODES = ("player-slai", "npc-slai", "player-npc")
-MODE_LABELS = {"player-slai": "Player v. SLAI", "npc-slai": "NPC v. SLAI", "player-npc": "Player v. NPC"}
+MODES = ("player-slai", "npc-slai", "player-npc", "slai-slai")
+MODE_LABELS = {"player-slai": "Player v. SLAI", "npc-slai": "NPC v. SLAI", "player-npc": "Player v. NPC", "slai-slai": "SLAI v. SLAI"}
 SEAT_KINDS = ("player", "npc", "slai")
-PLANNING, CHOICE, OVER = "planning", "choice", "over"
+DEPLOYMENT, PLANNING, CHOICE, OVER = "deployment", "planning", "choice", "over"
 
 
 def seats_for(mode: str, human_side: int = 0, npc_level: str = "veteran") -> list[dict[str, Any]]:
@@ -25,7 +25,7 @@ def seats_for(mode: str, human_side: int = 0, npc_level: str = "veteran") -> lis
         raise R.RuleError("mode", f"The mode is one of {', '.join(MODES)}.")
     if human_side not in (0, 1):
         raise R.RuleError("side", "Side is 0 (Player 1) or 1 (Player 2).")
-    first, second = {"player-slai": ("player", "slai"), "npc-slai": ("npc", "slai"), "player-npc": ("player", "npc")}[mode]
+    first, second = {"player-slai": ("player", "slai"), "npc-slai": ("npc", "slai"), "player-npc": ("player", "npc"), "slai-slai": ("slai", "slai")}[mode]
     out: list[dict[str, Any] | None] = [None, None]
     out[human_side], out[1 - human_side] = {"kind": first}, {"kind": second}
     for seat in out:
@@ -58,9 +58,30 @@ class Match:
     _paused: dict[str, Any] | None = None
     rules_version: str = R.RULES_VERSION
     npc_stream: str = STREAM                                           # how the computer seats' randomness is derived (see ``seeds``); older saves say ``LEGACY_STREAM``
+    deployments: list[list[int] | None] = field(default_factory=lambda: [None, None])
+    initial_pos: list[int] | None = None
+    migrated_from: str | None = None
 
     def __post_init__(self) -> None:
         self.state = State.initial(self.rules)
+        self.initial_pos = list(self.state.pos)
+
+    def begin_deployment(self) -> None:
+        if self.turn != 1 or self.history or self.phase != PLANNING or any(self.plans) or any(d is not None for d in self.deployments) or self.migrated_from:
+            raise R.RuleError("phase", "Deployment is only available before the match starts.")
+        self.phase, self.deployments, self.initial_pos = DEPLOYMENT, [None, None], None
+
+    def submit_formation(self, side: int, tiles: Sequence[int]) -> None:
+        if self.phase != DEPLOYMENT:
+            raise R.RuleError("phase", "Deployment is already finalized.")
+        clean = R.validate_formation(self.rules, side, tiles)
+        if self.deployments[side] is not None:
+            raise R.RuleError("deployment_locked", "Your formation is already committed.")
+        self.deployments[side] = clean
+        if all(d is not None for d in self.deployments):
+            # Revalidate both at the reveal boundary. No AI or view ever reads the private list.
+            self.state = State.initial(self.rules, self.deployments)  # type: ignore[arg-type]
+            self.initial_pos, self.phase = list(self.state.pos), PLANNING
 
     # ------------------------------------------------------------------------------------------------------------------ seats
     def kind(self, side: int) -> str:
@@ -81,9 +102,9 @@ class Match:
     def submit_plan(self, side: int, plan: Sequence[Move]) -> None:
         if self.phase != PLANNING:
             raise R.RuleError("phase", "Plans are only taken while a turn is being planned.")
+        R.validate_plan(self.state, side, plan)
         if self.plans[side] is not None:
             raise R.RuleError("already_planned", "This side has already planned this turn.")
-        R.validate_plan(self.state, side, plan)
         self.plans[side] = list(plan)
 
     def withdraw_plan(self, side: int) -> None:
@@ -100,6 +121,7 @@ class Match:
             raise R.RuleError("not_ready", "Both sides must plan before the turn is resolved.")
         plans = [list(self.plans[0] or []), list(self.plans[1] or [])]
         record: dict[str, Any] = {"turn": self.state.turn, "suddenDeath": self.state.sudden_death, "strategoiGoneBefore": self.state.strategoi_gone, "before": list(self.state.pos),
+                                  "formations": list(self.state.formations), "rulesFingerprint": self.rules.fingerprint(), "actionSchema": R.ACTION_SCHEMA,
                                   "scoringPotentialBefore": list(R.scoring_potential(self.state)), "alternativeVictoryBefore": R.alternative_victory_active(self.state),
                                   "plans": [R.plan_view(self.rules.size, p) for p in plans], "slots": [], "choices": None, "outcome": None,
                                   "after": None, "points": None}
@@ -193,14 +215,22 @@ class Match:
 
     def required(self, side: int) -> dict[str, int]:
         low, high = R.required_moves(self.state, side)
-        return {"min": low, "max": high}
+        return {"min": low, "max": high, "slots": self.rules.moves_per_turn, "maxDelays": self.rules.max_delays if self.rules.tactical_delays else 0}
 
     def view(self, viewer: int | None = None, *, history_from: int = 0) -> dict[str, Any]:
         """What a client may see. Plans in progress are never included: a side's plan becomes public only inside the record of the resolved turn."""
-        return {"id": self.id, "mode": self.mode, "modeLabel": MODE_LABELS[self.mode], "seats": self.seats, "seed": self.seed, "phase": self.phase,
+        board = self.board()
+        if self.phase == DEPLOYMENT:
+            board["pieces"] = [dict(p, tile=(self.deployments[viewer] or R.formation_tiles(self.rules, viewer))[R.piece_from_id(p["id"]) % 9]
+                                    if viewer is not None and p["side"] == viewer else -1) for p in board["pieces"]]
+        return {"id": self.id, "mode": self.mode, "modeLabel": MODE_LABELS[self.mode], "seats": self.seats, "seed": self.seed if self.over else None, "phase": self.phase,
                 "rules": {"size": self.rules.size, "movesPerTurn": self.rules.moves_per_turn, "winPoints": self.rules.win_points, "maxTurns": self.rules.max_turns,
-                          "version": self.rules_version},
-                "board": self.board(), "planned": [p is not None for p in self.plans], "needsChoice": [self.needs_choice(0), self.needs_choice(1)],
+                          "version": self.rules_version, "tacticalDelays": self.rules.tactical_delays, "maxDelays": self.rules.max_delays,
+                          "fingerprint": self.rules.fingerprint(), "actionSchema": R.ACTION_SCHEMA},
+                "deployment": {"confirmed": [d is not None for d in self.deployments],
+                               "formations": None if self.phase == DEPLOYMENT else list(self.state.formations)},
+                "initialPosition": None if self.phase == DEPLOYMENT else self.initial_pos,
+                "board": board, "planned": [p is not None for p in self.plans], "needsChoice": [self.needs_choice(0), self.needs_choice(1)],
                 "required": [self.required(0), self.required(1)], "outcome": self.outcome.view() if self.outcome else None,
                 "history": self.history[history_from:], "historyFrom": history_from, "turns": len(self.history), "viewer": viewer}
 
@@ -213,7 +243,9 @@ class Match:
     # ------------------------------------------------------------------------------------------------------------------ persistence
     def to_json(self) -> dict[str, Any]:
         return {"id": self.id, "mode": self.mode, "rulesVersion": self.rules_version, "npcStream": self.npc_stream, "rules": {"size": self.rules.size, "moves": self.rules.moves_per_turn, "win": self.rules.win_points,
-                                                             "max": self.rules.max_turns}, "seats": self.seats, "seed": self.seed, "phase": self.phase,
+                                                             "max": self.rules.max_turns, "delays": self.rules.tactical_delays, "maxDelays": self.rules.max_delays}, "seats": self.seats, "seed": self.seed, "phase": self.phase,
+                "deployments": self.deployments, "initialPosition": self.initial_pos, "formations": list(self.state.formations), "migratedFrom": self.migrated_from,
+                "actionSchema": R.ACTION_SCHEMA, "rulesFingerprint": self.rules.fingerprint(),
                 "pos": self.state.pos, "turn": self.state.turn, "gone": self.state.strategoi_gone, "sd": self.state.sudden_death,
                 "choices": self.choices, "history": self.history, "outcome": self.outcome.view() if self.outcome else None, "created": self.created,
                 "decisions": self.decisions, "paused": None if self._paused is None else {"plans": [[(p, d) for p, d in pl] for pl in self._paused["plans"]],
@@ -225,14 +257,16 @@ class Match:
         malformed, internally inconsistent or hand-edited raises ``RuleError("corrupt_save", ...)``; an unfinished game of older rules raises ``rules_version``."""
         doc = validate_document(data)
         version = doc["rulesVersion"]
-        if version != R.RULES_VERSION and doc["phase"] != OVER:
+        if version not in (R.RULES_VERSION, "chronos.rules.v2") and doc["phase"] != OVER:
             raise R.RuleError("rules_version", "This unfinished game uses older Chronos rules. Start a new game; completed games remain available for replay.")
         r = doc["rules"]
-        m = cls(doc["id"], doc["mode"], Rules(r["size"], r["moves"], r["win"], r["max"]), doc["seats"], doc["seed"])
-        m.state = State(m.rules, doc["pos"], doc["turn"], doc["gone"], doc["sd"])
+        m = cls(doc["id"], doc["mode"], Rules(r["size"], r["moves"], r["win"], r["max"], r.get("delays", False), r.get("maxDelays", 1)), doc["seats"], doc["seed"])
+        m.state = State(m.rules, doc["pos"], doc["turn"], doc["gone"], doc["sd"], doc.get("formations"))
+        m.deployments, m.initial_pos = doc.get("deployments", [None, None]), doc.get("initialPosition", list(State.initial(m.rules).pos))
+        m.migrated_from = version if version == "chronos.rules.v2" else doc.get("migratedFrom")
         m.phase, m.choices, m.history, m.created = doc["phase"], list(doc["choices"]), list(doc["history"]), doc["created"]
         m.decisions = list(doc["decisions"])
-        m.rules_version = version
+        m.rules_version = R.RULES_VERSION if version == "chronos.rules.v2" else version
         m.npc_stream = doc["npcStream"]
         if doc["outcome"]:
             o = doc["outcome"]
@@ -270,7 +304,7 @@ def validate_document(data: Any) -> dict[str, Any]:
         raise _corrupt("the id is empty")
     if doc["mode"] not in MODES:
         raise _corrupt(f"the mode {doc['mode']!r} is unknown")
-    if doc["phase"] not in (PLANNING, CHOICE, OVER):
+    if doc["phase"] not in (DEPLOYMENT, PLANNING, CHOICE, OVER):
         raise _corrupt(f"the phase {doc['phase']!r} is unknown")
     version = doc.setdefault("rulesVersion", "chronos.rules.v1")
     if not isinstance(version, str):
@@ -279,11 +313,14 @@ def validate_document(data: Any) -> dict[str, Any]:
     if not isinstance(rules, dict) or any(k not in rules for k in ("size", "moves", "win", "max")):
         raise _corrupt("the rules are incomplete")
     try:
-        built = Rules(_int(rules["size"], "board size"), _int(rules["moves"], "moves per turn"), _int(rules["win"], "points to win"), _int(rules["max"], "turn limit"))
+        built = Rules(_int(rules["size"], "board size"), _int(rules["moves"], "moves per turn"), _int(rules["win"], "points to win"), _int(rules["max"], "turn limit"),
+                      rules.get("delays", False), rules.get("maxDelays", 1))
     except R.RuleError as exc:
         if exc.code == "corrupt_save":
             raise
         raise _corrupt(f"the rules are out of range ({exc.message})") from exc
+    if version == R.RULES_VERSION and (doc.get("actionSchema") != R.ACTION_SCHEMA or doc.get("rulesFingerprint") != built.fingerprint()):
+        raise _corrupt("the action schema or immutable rules fingerprint does not match this saved game")
     pos = doc["pos"]
     total = 2 * R.PIECES_PER_SIDE
     if not isinstance(pos, list) or len(pos) != total:
@@ -306,10 +343,51 @@ def validate_document(data: Any) -> dict[str, Any]:
     if not isinstance(seats, list) or len(seats) != 2 or any(not isinstance(s, dict) or s.get("kind") not in SEAT_KINDS for s in seats):
         raise _corrupt("the seats are malformed")
     kinds = sorted(str(s["kind"]) for s in seats)
-    if kinds != sorted({"player-slai": ("player", "slai"), "npc-slai": ("npc", "slai"), "player-npc": ("player", "npc")}[doc["mode"]]):
+    # The former batch runner labelled both-SLAI self-play as npc-slai. Its seat
+    # descriptors make the intended mode unambiguous; preserve these v2 records.
+    if version == "chronos.rules.v2" and doc["mode"] == "npc-slai" and kinds == ["slai", "slai"]:
+        doc["mode"] = "slai-slai"
+    if kinds != sorted({"player-slai": ("player", "slai"), "npc-slai": ("npc", "slai"), "player-npc": ("player", "npc"), "slai-slai": ("slai", "slai")}[doc["mode"]]):
         raise _corrupt("the seats do not match the mode")
     if not isinstance(doc["history"], list) or any(not isinstance(h, dict) for h in doc["history"]):
         raise _corrupt("the history is malformed")
+    deployments = doc.get("deployments", [None, None])
+    if not isinstance(deployments, list) or len(deployments) != 2:
+        raise _corrupt("the deployment commitments are malformed")
+    try:
+        for side, deployment in enumerate(deployments):
+            if deployment is not None:
+                R.validate_formation(built, side, deployment)
+        initial = doc.get("initialPosition")
+        if initial is not None:
+            if not isinstance(initial, list) or len(initial) != total:
+                raise _corrupt("the initial position is malformed")
+            for side in (0, 1):
+                R.validate_formation(built, side, initial[side * 9:(side + 1) * 9])
+        formations = doc.get("formations", ["classic", "classic"])
+        if not isinstance(formations, (list, tuple)) or len(formations) != 2 or any(f not in R.FORMATION_NAMES for f in formations):
+            raise _corrupt("the formation names are malformed")
+    except R.RuleError as exc:
+        raise _corrupt(f"the deployment is invalid ({exc.message})") from exc
+    if doc["phase"] == DEPLOYMENT:
+        if (turn != 1 or doc["history"] or doc["gone"] or doc["sd"] or doc.get("paused") or initial is not None
+                or all(d is not None for d in deployments) or any(choices)):
+            raise _corrupt("deployment must precede all gameplay and the simultaneous reveal")
+    if version == R.RULES_VERSION:
+        for record in doc["history"]:
+            if record.get("note") == "resigned":
+                continue
+            try:
+                before = record["before"]
+                if not isinstance(before, list) or len(before) != total or any(type(t) is not int or t < -1 or t >= built.size**2 for t in before):
+                    raise ValueError("bad before-position")
+                state = State(built, before, record["turn"], bool(record.get("strategoiGoneBefore")), bool(record.get("suddenDeath")))
+                if len(record["plans"]) != 2:
+                    raise ValueError("bad plan pair")
+                for side in (0, 1):
+                    R.validate_plan(state, side, R.parse_plan(state, side, record["plans"][side]))
+            except (R.RuleError, ValueError, TypeError, KeyError, IndexError) as exc:
+                raise _corrupt(f"a recorded plan is invalid ({exc})") from exc
     seed = doc.setdefault("seed", 0)
     _int(seed, "seed")
     created = doc.setdefault("created", time.time())
@@ -344,8 +422,13 @@ def validate_document(data: Any) -> dict[str, Any]:
             for mv in plan:
                 if not isinstance(mv, (list, tuple)) or len(mv) != 2:
                     raise _corrupt("a paused move is malformed")
-                _int(mv[0], "paused piece", 0, total - 1)
-                _int(mv[1], "paused destination", 0, built.size * built.size - 1)
+                if tuple(mv) != R.DELAY:
+                    _int(mv[0], "paused piece", 0, total - 1)
+                    _int(mv[1], "paused destination", 0, built.size * built.size - 1)
+                elif not built.tactical_delays:
+                    raise _corrupt("a paused turn contains disabled tactical delays")
+            if len(plan) > built.moves_per_turn or sum(tuple(mv) == R.DELAY for mv in plan) > built.max_delays or (plan and tuple(plan[-1]) == R.DELAY):
+                raise _corrupt("a paused plan has invalid movement slots or delays")
             longest = max(longest, len(plan))
         paused["next"] = _int(paused.get("next", 0), "resume slot", 0, longest)
     return doc
@@ -362,6 +445,9 @@ def describe_turn(record: dict[str, Any], size: int) -> list[str]:
     names = ("P1", "P2")
     for slot in record["slots"]:
         for m in slot["moves"]:
+            if m.get("outcome") == R.DELAYED:
+                lines.append(f"  slot {slot['slot'] + 1}: {names[m['side']]} delays.")
+                continue
             where = tile_name(size, m["to"])
             lines.append(f"  slot {slot['slot'] + 1}: {names[m['side']]} {m['piece']} {OUTCOME_WORDS.get(m['outcome'], m['outcome'])} {where}")
         if slot["eliminated"]:

@@ -114,6 +114,8 @@ def score_move(ctx: Ctx, style: str, piece: int, dst: int) -> float:
 
 def plan_stats(state: State, side: int, plan: Sequence[Move]) -> dict[str, float]:
     """What a plan *does*, in plain numbers (used to read an opponent's revealed plan, and in the explanation shown after a turn)."""
+    delays = sum(R.is_delay(m) for m in plan)
+    plan = R.movement_orders(plan)
     ctx = Ctx(state, side)
     core = prog = hunt = trade = 0.0
     strategos_moves = onto_enemy = 0
@@ -129,7 +131,7 @@ def plan_stats(state: State, side: int, plan: Sequence[Move]) -> dict[str, float
         if occ >= 0 and owner_of(occ) != side:
             onto_enemy += 1
     n = max(1, len(plan))
-    return {"moves": float(len(plan)), "core": core, "prog": prog / n, "hunt": hunt, "trade": trade, "strategos": float(strategos_moves), "onto_enemy": float(onto_enemy)}
+    return {"moves": float(len(plan)), "delays": float(delays), "core": core, "prog": prog / n, "hunt": hunt, "trade": trade, "strategos": float(strategos_moves), "onto_enemy": float(onto_enemy)}
 
 
 PROBE_FIT = 0.30         # below this share of its moves explained by the best style's own noise-free plan, a plan is read as ``probe`` (see ``classify_plan``)
@@ -144,6 +146,7 @@ def classify_plan(state: State, side: int, plan: Sequence[Move]) -> str:
     read as ``probe``, as is an empty plan. It means "none of the known styles", not "this opponent meant to probe". Measured on synthetic plans
     (``python -m applications.chronos.calibrate_classifier``, docs/CLASSIFIER_CALIBRATION.md): about 1% of plans built by the six styles fall below the threshold and
     about 57% of uniformly random legal plans do; plans built by the ``probe`` style are mostly read as another style (about 7-8% come back as ``probe``)."""
+    plan = R.movement_orders(plan)
     if not plan:
         return "probe"
     ctx = Ctx(state, side)
@@ -330,7 +333,9 @@ def situation(state: State, side: int) -> dict[str, Any]:
             "foe_strategos": state.strategos_alive(foe), "own_progress": (sum(man[state.pos[q]] for q in own) / max(1, len(own))),
             "foe_progress": (sum(man[state.pos[q]] for q in foes) / max(1, len(foes))), "sudden_death": state.sudden_death, "gone": state.strategoi_gone,
             "win": rules.win_points, "max_turns": rules.max_turns, "own_potential": potential[side], "foe_potential": potential[foe],
-            "alternative_victory": R.alternative_victory_active(state)}
+            "alternative_victory": R.alternative_victory_active(state), "movement_slots": rules.moves_per_turn,
+            "tactical_delays": rules.tactical_delays, "max_delays": rules.max_delays,
+            "own_formation": state.formations[side], "foe_formation": state.formations[foe]}
 
 
 def situation_tags(sit: dict[str, Any]) -> set[str]:

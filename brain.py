@@ -23,13 +23,13 @@ from typing import Any, Callable
 
 from . import rules as R
 from .bridge import SlaiBridge, facts_of
-from .heur import Ctx, STYLES, STYLE_LABELS, plan_stats, situation, situation_tags
+from .heur import Ctx, STYLES, STYLE_LABELS, build_plan, plan_stats, situation, situation_tags
 from .knowledge import KnowledgeStoreError, TacticStore
 from .learner import ChronosLearner, feature_vector
 from .match import Match, tile_name
 from .opponent import InvalidModel, OpponentModel
 from .rules import Move, State
-from .search import SearchResult, choose, run_search
+from .search import SearchResult, choose, run_search, simulate, solve_mix
 
 PRIOR_SCALE = 4.0                  # value in [-1, 1] -> logit
 TACTIC_SCALE = 1.5
@@ -46,6 +46,7 @@ class BrainConfig:
     temperature: float = 0.06
     plan_budget_s: float = 0.6
     risk_budget_s: float = 0.4
+    lookahead_turns: int = 2
 
 
 OPPONENT_LEARNING = ("persist", "session", "off")
@@ -89,11 +90,12 @@ class ModelBook:
 
 def opponent_key(match: Match, side: int) -> str:
     seat = match.seats[1 - side]
-    return "player" if seat["kind"] == "player" else f"npc:{seat.get('level', 'veteran')}" if seat["kind"] == "npc" else "slai"
+    opponent = "player" if seat["kind"] == "player" else f"npc:{seat.get('level', 'veteran')}" if seat["kind"] == "npc" else "slai"
+    return f"{opponent}:{match.rules.fingerprint()}"
 
 
 def state_of(record: dict[str, Any], rules: R.Rules, key: str = "before") -> State:
-    return State(rules, record[key], record["turn"], bool(record.get("strategoiGoneBefore")), bool(record.get("suddenDeath")))
+    return State(rules, record[key], record["turn"], bool(record.get("strategoiGoneBefore")), bool(record.get("suddenDeath")), record.get("formations"))
 
 
 class SlaiBrain:
@@ -132,10 +134,39 @@ class SlaiBrain:
         return bias, used
 
     # ------------------------------------------------------------------------------------------------------------------ the decision
+    def select_formation(self, rules: R.Rules, side: int, opponent: str = "player", seed: int = 0) -> str:
+        """Blind deployment: only rules and previously revealed opponent preferences are inputs.
+
+        This is a bounded one-turn heuristic matrix, not a balance proof or an equilibrium of Chronos.
+        Each formation is tested against every predefined opponent deployment with identical work.
+        """
+        rng = random.Random(f"{seed}:{rules.fingerprint()}:{side}:deployment")
+        keys = R.FORMATION_NAMES[:-1]
+        model = self.book.get(f"{opponent}:{rules.fingerprint()}")
+        rows: list[list[float]] = []
+        for own in keys:
+            row = []
+            for foe in keys:
+                deployments = [R.formation_tiles(rules, s, own if s == side else foe) for s in (0, 1)]
+                state = State.initial(rules, deployments)
+                a = build_plan(Ctx(state, side), "core_rush", random.Random(0), noise=0.0, moves=rules.moves_per_turn)
+                b = build_plan(Ctx(state, 1-side), "core_rush", random.Random(0), noise=0.0, moves=rules.moves_per_turn)
+                row.append(simulate(state, side, a, b)[0])
+            rows.append(row)
+        mix, _ = solve_mix(rows)
+        weights = [model.formation_counts[key] + 1.0 for key in keys]
+        means = [sum(v*w for v, w in zip(row, weights))/sum(weights) for row in rows]
+        best = max(means)
+        distribution = [0.5 * probability + 0.5 * (1.0 if value >= best - 1e-9 else 0.0) / sum(v >= best - 1e-9 for v in means)
+                        for probability, value in zip(mix, means)]
+        return rng.choices(keys, distribution)[0]
+
     def decide_plan(self, match: Match, side: int) -> tuple[list[Move], dict[str, Any]]:
         t0 = time.perf_counter()
         cfg = self.config
         state = match.state
+        if match.phase != "planning":
+            raise R.RuleError("phase", "Strategic plans are generated after both formations are revealed.")
         stages: dict[str, str] = {}
         sit = situation(state, side)
         tags = situation_tags(sit)
@@ -152,7 +183,8 @@ class SlaiBrain:
         self.bridge.masked_total += len(masked)
         key_opp = opponent_key(match, side)
         model = self.book.get(key_opp)
-        result = run_search(state, side, model, feasible, self.rng, per_style=cfg.per_style, samples=cfg.samples, time_limit_s=cfg.think_ms / 1000.0)
+        result = run_search(state, side, model, feasible, self.rng, per_style=cfg.per_style, samples=cfg.samples, time_limit_s=cfg.think_ms / 1000.0,
+                            lookahead_turns=cfg.lookahead_turns)
         stages["search"] = f"real ({result.sims} simulations, {result.samples} opponent plans" + (", cut short)" if result.truncated else ")")
         if result.truncated:
             self.stats["timeouts"] += 1
@@ -201,15 +233,17 @@ class SlaiBrain:
             "ms": round(ms, 1), "stages": stages, "tags": sorted(tags), "tactics": used, "masked": masked, "priors": {s: round(prior[s], 3) for s in STYLES},
             "styleValues": {s: round(v, 3) for s, v in style_value.items()}, "opponent": {**model.view(), "key": key_opp}, "search": {
                 "samples": result.samples, "simulations": result.sims, "candidates": len(result.candidates), "securityLevel": round(result.security, 3),
+                "lookaheadTurns": result.lookahead_turns,
                 "lambda": info["lambda"], "probability": info["probability"], "overridden": info["overridden"], "truncated": result.truncated,
                 "cacheHits": result.cache_hits, "evaluations": result.evaluations, "exhaustiveOpponent": result.exhaustive_opponent,
                 # what the numbers are made of: a restricted matrix game over sampled opponent plans, not the whole game (the panel labels them so)
                 "columns": result.samples, "stratifiedColumns": result.stratified_columns, "securityUpperBound": None if result.security_upper is None else round(result.security_upper, 3),
                 "primalDualGap": None if result.gap is None else round(result.gap, 3), "finalWorstCase": info.get("worstCase"), "degenerate": info.get("degenerate", False)},
             "plan": {"value": round(final.mean, 3), "worstQuarter": round(final.worst, 3), "strategosRisk": round(final.risk, 3), "winChance": round(final.win, 3),
-                     "loseChance": round(final.lose, 3), "moves": len(final.plan), "worstColumn": round(min(final.row), 3) if final.row else None,
+                     "loseChance": round(final.lose, 3), "moves": len(R.movement_orders(final.plan)), "slots": len(final.plan), "delays": final.plan.count(R.DELAY),
+                     "worstColumn": round(min(final.row), 3) if final.row else None,
                      "sampledColumns": len(final.row)},
-            "risk": risk_note, "alternatives": [{"style": c.style, "value": round(c.mean, 3), "worst": round(c.worst, 3), "risk": round(c.risk, 3), "moves": len(c.plan)} for c in top],
+            "risk": risk_note, "alternatives": [{"style": c.style, "value": round(c.mean, 3), "worst": round(c.worst, 3), "risk": round(c.risk, 3), "moves": len(R.movement_orders(c.plan))} for c in top],
         }
         self.last = explanation
         self.bridge.record({"ms": ms, "turn": state.turn, "stages": dict(stages), "degraded": any(not str(v).startswith(("real", "off", "not needed")) for v in stages.values())})

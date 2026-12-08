@@ -6,7 +6,7 @@ import { openDialog, saveBlob, toast } from "../../../tools/web/src/ui.js";
 import { api } from "./api.js";
 import { newGameDialog } from "./dialogs.js";
 import { planRows, searchRows } from "./search-view.js";
-import { KIND_LABEL, KIND_REACH, KIND_VALUE, SIDE_NAME, describeMove, reasonText } from "./logic.js";
+import { KIND_LABEL, KIND_REACH, KIND_VALUE, SIDE_NAME, describeMove, planProblem, reasonText } from "./logic.js";
 import { BOARD_STYLES } from "./model3d.js";
 const pct = (v, digits = 0) => (v === undefined || !Number.isFinite(v) ? "–" : `${(v * 100).toFixed(digits)}%`);
 const num = (v, digits = 2) => (v === undefined || v === null || !Number.isFinite(v) ? "–" : v.toFixed(digits));
@@ -32,6 +32,10 @@ export function renderHeader(app, root) {
         else if (m.phase === "choice") {
             phase = "SECRET CHOICE";
             turn = app.viewer !== null && m.needsChoice[app.viewer] ? "YOUR DECISION" : "WAITING FOR THE OTHER SIDE";
+        }
+        else if (m.phase === "deployment") {
+            phase = "SECRET DEPLOYMENT";
+            turn = "CHOOSE AND CONFIRM YOUR FORMATION";
         }
         else if (!app.human) {
             phase = "WATCHING";
@@ -90,11 +94,29 @@ export function renderControls(app, root) {
     const add = (...items) => { for (const item of items)
         if (item)
             actions.append(item); };
-    if (m && app.human && m.phase !== "over") {
+    if (m?.phase === "deployment" && app.human) {
+        const catalog = app.formationCatalog;
+        const select = h("select", { class: "input", attrs: { "aria-label": "Opening formation" } }, (catalog?.predefined ?? []).map((p) => h("option", { value: p.key, text: p.label, selected: p.key === app.formationKey })), h("option", { value: "custom", text: "Custom", selected: app.formationKey === "custom" }), (catalog?.saved ?? []).map((p) => h("option", { value: `saved:${p.name}`, text: `Saved: ${p.name}`, selected: `saved:${p.name}` === app.formationKey })));
+        select.addEventListener("change", () => app.chooseFormation(select.value));
+        const name = h("input", { class: "input", value: app.formationName, attrs: { "aria-label": "Custom formation name", maxlength: "80" } });
+        name.addEventListener("input", () => { app.formationName = name.value; });
+        const confirm = () => {
+            openDialog({ title: "Confirm this deployment?", size: "narrow",
+                body: h("p", { text: "Your arrangement is locked after confirmation. Both formations are revealed together, then planning begins." }),
+                actions: [{ label: "Confirm deployment", kind: "primary", run: async () => { await app.confirmDeployment(); return true; } }] });
+        };
+        blocks.push(h("section", { class: "card flat formation-editor" }, h("h3", { text: "Opening formation" }), h("p", { class: "small", text: "Choose a formation or arrange your own. Select a piece and another home-rank tile to swap them; dragging and keyboard selection work too. The opponent's arrangement stays hidden until both confirm." }), labelled("Formation", select), h("p", { class: "small", attrs: { role: "status", "aria-live": "polite" }, text: app.deploymentProblem ?? "Valid deployment: all nine pieces are on the home rank." }), h("div", { class: "actions" }, h("button", { class: "btn", type: "button", text: "Reset to Classic", disabled: !app.canDeploy, on: { click: () => app.chooseFormation("classic") } }), h("button", { class: "btn primary", type: "button", text: "Confirm deployment", disabled: !app.canDeploy || !!app.deploymentProblem, on: { click: confirm } })), labelled("Custom formation name", name), h("div", { class: "actions" }, h("button", { class: "btn", type: "button", text: "Save / update", disabled: !app.canDeploy || !!app.deploymentProblem, on: { click: () => void app.saveFormation() } }), h("button", { class: "btn", type: "button", text: "Rename and save", disabled: !app.canDeploy || !app.formationPrevious || !!app.deploymentProblem, on: { click: () => void app.saveFormation(true) } }))));
+    }
+    else if (m && app.human && m.phase !== "over") {
         const need = app.viewer !== null ? m.required[app.viewer] : { min: 1, max: m?.rules.movesPerTurn ?? app.boot.rules.movesPerTurn };
-        const ready = app.draft.length >= need.min && app.draft.length <= need.max;
-        blocks.push(h("section", { class: "card flat" }, h("h3", { class: "cap-title", text: "Your plan" }), h("p", { class: "small", text: app.myPlanSent ? "Plan locked in. Waiting for the turn to be played." : `${app.draft.length} of ${need.max} moves${need.min > 1 ? ` · every piece must move (${need.min})` : ""}. Moves are played in slot order; the other side's plan stays hidden until the turn is played.` }), actions));
-        add(h("button", { class: "btn primary", type: "button", text: "Lock in plan", disabled: !app.canPlan || !ready, on: { click: () => void app.sendPlan() } }), h("button", { class: "btn", type: "button", text: "Clear", disabled: !app.canPlan || app.draft.length === 0, on: { click: () => { app.draft.clear(); app.selected = null; app.changed(); } } }), h("button", { class: "btn", type: "button", text: "Ask SLAI for advice", disabled: !app.canPlan || !app.boot.slai.available, on: { click: () => void app.askAdvice() } }), app.advice ? h("button", { class: "btn", type: "button", text: "Use that plan", disabled: !app.canPlan, on: { click: () => app.useAdvice() } }) : null, h("button", { class: "btn danger", type: "button", text: "Resign", disabled: app.busy || app.playing, on: { click: () => confirmResign(app) } }));
+        const problem = planProblem(app.draft.moves, need);
+        const ready = problem === null;
+        blocks.push(h("section", { class: "card flat" }, h("h3", { class: "cap-title", text: "Your plan" }), h("p", { class: "small", text: app.myPlanSent ? "Plan locked in. Waiting for the turn to be played." : `${app.draft.movementCount} of ${need.max} movements in ${app.draft.length} of ${m.rules.movesPerTurn} execution slots${need.min > 1 ? ` · every piece must move (${need.min})` : ""}. Moves are played in slot order; the other side's plan stays hidden until the turn is played.` }), actions));
+        if (problem && !app.myPlanSent)
+            blocks.push(h("p", { class: "small plan-feedback", attrs: { role: "status", "aria-live": "polite" }, text: problem }));
+        add(h("button", { class: "btn primary", type: "button", text: "Lock in plan", disabled: !app.canPlan || !ready, on: { click: () => void app.sendPlan() } }), h("button", { class: "btn", type: "button", text: "Clear", disabled: !app.canPlan || app.draft.length === 0, on: { click: () => { app.draft.clear(); app.selected = null; app.changed(); } } }), m.rules.tacticalDelays ? h("button", { class: "btn", type: "button", text: "⏳ Insert Delay", attrs: { title: "Use one slot without moving. Later orders keep their slots. Reorder or remove this action in the timeline." },
+            disabled: !app.canPlan || app.draft.full() || app.draft.length === 0 || app.draft.moves.some((mv) => mv.action === "delay") || (m.rules.maxDelays ?? 1) === 0,
+            on: { click: () => { app.draft.insertDelay(); app.changed(); } } }) : null, h("button", { class: "btn", type: "button", text: "Ask SLAI for advice", disabled: !app.canPlan || !app.boot.slai.available, on: { click: () => void app.askAdvice() } }), app.advice ? h("button", { class: "btn", type: "button", text: "Use that plan", disabled: !app.canPlan, on: { click: () => app.useAdvice() } }) : null, h("button", { class: "btn danger", type: "button", text: "Resign", disabled: app.busy || app.playing, on: { click: () => confirmResign(app) } }));
     }
     else if (m && !app.human && m.phase !== "over") {
         blocks.push(h("section", { class: "card flat" }, h("h3", { class: "cap-title", text: "Watching" }), h("p", { class: "small", text: "No person at this table. Step one turn at a time, or let the game run to the end." }), actions));
@@ -239,7 +261,7 @@ function gamesPanel(app, body) {
         body.append(h("p", { class: "muted", text: "No saved games." }));
         return;
     }
-    body.append(h("ul", { class: "games" }, list.map((g) => h("li", { class: g.id === app.match?.id ? "current" : "" }, h("div", { class: "grow" }, h("b", { text: g.modeLabel }), h("small", { class: "muted", text: `${g.size}×${g.size} · ${g.turns} turns · ${g.phase === "over" ? (g.winner === null ? "draw" : `${SIDE_NAME[g.winner]} won (${reasonText(g.reason ?? "")})`) : "in progress"}` })), h("button", { class: "textbtn", type: "button", text: g.phase === "over" ? "Replay" : "Resume", on: { click: () => void app.select(g.id) } }), h("button", { class: "iconbtn tiny", type: "button", attrs: { "aria-label": "Export this game" }, on: { click: () => void api.exportGame(g.id).then(({ blob, filename }) => saveBlob(blob, filename)).catch((e) => app.fail(e)) } }, glyph("download")), h("button", { class: "iconbtn tiny", type: "button", attrs: { "aria-label": "Delete this game" }, on: { click: () => void app.remove(g.id) } }, glyph("trash"))))));
+    body.append(h("ul", { class: "games" }, list.map((g) => h("li", { class: g.id === app.match?.id ? "current" : "" }, h("div", { class: "grow" }, h("b", { text: g.modeLabel }), h("small", { class: "muted", text: `${g.size}×${g.size} · ${g.turns} turns · ${g.phase === "over" ? (g.winner === null ? "draw" : `${SIDE_NAME[g.winner]} won (${reasonText(g.reason ?? "")})`) : "in progress"}` })), h("button", { class: "textbtn", type: "button", text: g.phase === "over" ? "Replay" : "Resume", on: { click: () => void app.select(g.id) } }), h("button", { class: "iconbtn tiny", type: "button", disabled: g.phase !== "over", attrs: { "aria-label": "Export this game", title: "Completed matches can be exported; unfinished games are saved privately." }, on: { click: () => void api.exportGame(g.id).then(({ blob, filename }) => saveBlob(blob, filename)).catch((e) => app.fail(e)) } }, glyph("download")), h("button", { class: "iconbtn tiny", type: "button", attrs: { "aria-label": "Delete this game" }, on: { click: () => void app.remove(g.id) } }, glyph("trash"))))));
 }
 /** The switches for how the board looks: flat or 3D, and the Dark or Rulebook models. ``reset`` (3D only) turns the camera back to its starting view. */
 export function boardSwitches(app, reset) {

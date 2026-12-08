@@ -25,14 +25,16 @@ from pathlib import Path
 
 from ..tools.database import Database, Migration
 from .heur import STYLES
-from .rules import RULES_VERSION
+from .rules import RULES_VERSION, ACTION_SCHEMA, FORMATION_NAMES, FORMATION_PATTERNS, MATCH_MOVE_LIMITS
 
-LEARNING_SCHEMA = "chronos.learning.v2"
+LEARNING_SCHEMA = "chronos.learning.v3"
 MODES = ("off", "evaluate", "train")
 HEAD = "style"
 FEATURES = ("turn", "own_pieces", "foe_pieces", "own_material", "foe_material", "own_points", "foe_points", "own_core_pieces", "foe_core_pieces", "centre", "own_exposure",
             "foe_exposure", "own_progress", "foe_progress", "opp_aggression", "opp_core_pref", "opp_defence", "opp_strategos", "opp_confidence", "opp_predictability",
-            "few_pieces", "no_strategoi", "sudden_death", "own_scoring_potential", "foe_scoring_potential", "first_lead_wins", "bias")
+            "few_pieces", "no_strategoi", "sudden_death", "own_scoring_potential", "foe_scoring_potential", "first_lead_wins", "bias",
+            "movement_slots", "delays_enabled", "max_delays", "opponent_delay_rate",
+            *(f"{side}_formation_{formation}" for side in ("own", "foe") for formation in FORMATION_NAMES))
 LEDGER_KEEP = 4096
 LEDGER_COMPACT_BYTES = 4 * 1024 * 1024        # above this the active ledger is rotated at start-up: the whole old file is kept as an archive segment
 IDLE_ABORT_S = 900.0
@@ -41,7 +43,9 @@ DEFAULT_HYPER = {"learning_rate": 0.05, "gamma": 0.999, "baseline_momentum": 0.9
 
 
 def schema_fingerprint() -> str:
-    blob = json.dumps({"schema": LEARNING_SCHEMA, "rules": RULES_VERSION, "head": HEAD, "features": list(FEATURES), "actions": list(STYLES)}, sort_keys=True)
+    blob = json.dumps({"schema": LEARNING_SCHEMA, "rules": RULES_VERSION, "actionSchema": ACTION_SCHEMA, "head": HEAD,
+                       "features": list(FEATURES), "actions": list(STYLES), "formations": list(zip(FORMATION_NAMES, (*FORMATION_PATTERNS, None))),
+                       "movementLimits": MATCH_MOVE_LIMITS, "deploymentZone": "centred_nine_tile_home_rank.v1"}, sort_keys=True)
     return hashlib.sha256(blob.encode()).hexdigest()
 
 
@@ -58,9 +62,11 @@ def feature_vector(sit: dict[str, Any], model: dict[str, float]) -> list[float]:
          0.0 if holder is None else (1.0 if holder == side else -1.0), min(1.0, sit["own_exposure"] / 3.0), min(1.0, sit["foe_exposure"] / 3.0),
          clip01(1.0 - sit["own_progress"] / max(1.0, float(sit["size"]))), clip01(1.0 - sit["foe_progress"] / max(1.0, float(sit["size"]))),
          model["aggression"], model["core_pref"], model["defence"], model["strategos_activity"], model["confidence"], model["predictability"],
-         1.0 if sit["own_n"] < 5 else 0.0, 1.0 if sit["gone"] else 0.0, 1.0 if sit["sudden_death"] else 0.0,
+         1.0 if sit["own_n"] < sit.get("movement_slots", 5) else 0.0, 1.0 if sit["gone"] else 0.0, 1.0 if sit["sudden_death"] else 0.0,
          clip01(sit["own_potential"] / (2.0 * sit["win"])), clip01(sit["foe_potential"] / (2.0 * sit["win"])),
          1.0 if sit["alternative_victory"] else 0.0, 1.0]
+    v += [sit.get("movement_slots", 5) / 9.0, float(sit.get("tactical_delays", False)), float(sit.get("max_delays", 1)), model.get("delay_rate", 0.0)]
+    v += [float(sit.get(f"{side}_formation", "classic") == formation) for side in ("own", "foe") for formation in FORMATION_NAMES]
     assert len(v) == len(FEATURES)
     return [float(x) for x in v]
 
@@ -182,8 +188,8 @@ class ChronosLearner:
         """Keep the full old ledger as an archive segment and start a new active file holding only ``tail``. Crash-safe: the new file is written and synced
         under a temporary name, then the two renames happen; ``_recover_ledger`` completes an interrupted rotation. The durable receipts (SQLite) are untouched."""
         tmp, archive = path + ".rotating", f"{path}.{int(time.time())}.archive"
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write("".join(line.rstrip("\n") + "\n" for line in tail))
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+            f.write("".join(line.rstrip("\r\n") + "\n" for line in tail))
             f.flush()
             os.fsync(f.fileno())
         os.replace(path, archive)

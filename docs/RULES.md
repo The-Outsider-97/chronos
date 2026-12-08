@@ -8,18 +8,28 @@ The source is the printed *R3D Chronos* sheet. Where the sheet is silent, contra
 
 * **Board.** 9 × 9 (11 × 11 and 13 × 13 are kept as variants). Player 1 starts on row 1 (top), Player 2 on the last row.
 * **Core.** The middle 3 × 3 tiles. Its middle tile is the **centre** and counts double. On every board size the core stays 3 × 3.
-* **Pieces.** Nine per side, in this order along the home row: Scout, Scout, Scout, Warden, **Strategos**, Warden, Scout, Scout, Scout.
+* **Pieces.** Nine per side. The Classic formation orders the home row as Scout, Scout, Scout, Warden, **Strategos**, Warden, Scout, Scout, Scout; the other formations retain the same counts.
   On the larger boards the extra home-row tiles are left empty, so the Strategos and Wardens stay in the middle.
 * **Value.** Strategos 3, Warden 2, Scout 1. A piece on the core scores its value; on the centre, double. The sheet's examples (a Strategos on the centre is 6,
   a Strategos and a Warden on the core 5, a Warden on the centre and one on the core 6, a Strategos and two Scouts 5, two Wardens and a Scout 5) are a test.
-* **Moving.** A Strategos or Scout moves up to two tiles straight, or one tile diagonally. A Warden moves one tile straight.
-* **A turn.** Both sides write a plan in secret: **1 to 5 moves (`moves_per_turn`, 1 to 9), never the same piece twice**. With fewer than five pieces left, **every remaining piece must move**.
+* **Moving.** A Strategos moves exactly one adjacent tile in any of eight directions. A Scout moves up to two tiles straight or one diagonally. A Warden moves one tile straight.
+* **A turn.** Both sides secretly submit movement orders in 3, 4, 5 or 6 shared execution slots (default 5), never ordering a piece twice. With fewer pieces than the slot limit, every surviving piece must receive a movement order. Otherwise at least one movement order is required. Optional delays consume slots and never satisfy movement obligations.
   Plans are then played **slot by slot**: slot *k* reveals and resolves the *k*-th move of both plans at the same moment.
 * **Winning.** Eliminate the enemy Strategos, or hold **5 or more core points** (the target is `win_points`, 5 by default; this page says 5 where the rules are the defaults).
 
+## Private deployment and configurable timing
+
+Choose exactly one of Classic, Central Concentration, Distributed Defence, Flank Reinforcement, Strategos Protection or Custom. All nine pieces occupy distinct tiles of the centred nine-tile home rank, on every board size. Classic preserves the original lineup. Exact patterns and orientation are listed in [the strategic expansion reference](STRATEGIC_EXPANSION.md#formations-and-deployment).
+
+The custom editor exchanges pieces within that zone, resets to Classic and supports portable saved presets. Both sides independently confirm once. The server validates both, reveals both at once, and locks deployment for the match.
+
+The movement-slot limit and tactical-delay toggle are established before deployment and are immutable. Delays default to disabled. When enabled, at most one explicit delay is permitted per side per turn (`max_delays`, centrally configurable as 0 or 1). A delay has no moving piece and is distinct from an unused trailing slot, a cancelled order or an eliminated piece's voided order. It may occur before the first movement or between movements; a trailing delay is rejected. It never prevents the opponent from executing its corresponding order.
+
+For example, with five slots: Scout / Delay / Warden / Scout / Strategos contains four movement orders and consumes all five slots. If four pieces survive, all four must receive orders; if five or more survive, the existing minimum is one. Scoring and elimination are checked after every resolved slot, including delay slots.
+
 ## How a slot resolves
 
-For each side's move in the slot, in this order:
+An explicit delay records a delay outcome without moving a piece; an unused slot records no order. The other side proceeds normally. For each movement order in the slot, in this order:
 
 1. **Void.** The piece is already gone (it was eliminated earlier in the turn): the move is spent and nothing happens.
 2. **Blocked.** A two-tile move whose middle tile holds an *enemy* is invalid (it still counts as a move). Jumping over a friend is allowed. One-tile and diagonal
@@ -84,3 +94,7 @@ Both choices are made in secret and revealed together. The server never reports 
   never sent to the other side, and never part of a saved game until it is part of a played turn.
 * The computer side's plan is generated **after** the person has submitted theirs, and it reads only the public board.
 * A turn that pauses for the secret choice is one record that is extended when the choices arrive; the client replays only the new slots.
+
+## Persistence and rule versions
+
+The active schema is `chronos.rules.v3` / `chronos.plan.v2`. V2 games explicitly migrate with delays disabled and preserve historical 1–9-slot limits. Completed v1 games remain replayable. In-progress seeds and private deployment commitments are never included in public views; full exports are available after a match ends.

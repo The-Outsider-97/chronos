@@ -100,7 +100,7 @@ export class Board {
       on: {
         click: (event) => { event.stopPropagation(); const at = model.tiles.size ? [...model.tiles.entries()].find(([, p]) => p.id === piece.id)?.[0] : undefined; if (at !== undefined) model.tileClick(at); },
         dragstart: (event) => {
-          if (!this.app.canPlan || this.app.viewer !== piece.side) { event.preventDefault(); return; }
+          if (!this.app.canInteract || this.app.viewer !== piece.side) { event.preventDefault(); return; }
           event.dataTransfer?.setData("text/plain", piece.id);
           if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
           this.app.selected = piece.id;
@@ -154,7 +154,7 @@ export class Board {
     this.el.classList.remove("empty");
     if (this.builtSize !== app.size || this.builtFlip !== this.flip) this.build();
     const shown = this.model.sync();
-    const selecting = app.canPlan;
+    const selecting = app.canInteract;
     for (const piece of shown) {
       const el = this.pieceEl(piece);
       const gone = piece.tile < 0;
