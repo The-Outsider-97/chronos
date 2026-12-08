@@ -240,6 +240,19 @@ configurations. Browser artifacts include screenshots and results. Its observed
 CI outcome must be checked before release; merely adding this workflow is not a
 passing CI result.
 
+Hosted CI was inspected on 8 December 2026 after pushing implementation commit
+`3d0375c6bbcd296c31ac6b5ea3c40f645cb05935ecbf6f71048056e7f5ee6eaf`.
+[Push run 47952321393](https://github.com/The-Outsider-97/chronos/actions/runs/47952321393)
+and pull-request run 47952398955 report failure, but neither backend nor client
+job started. GitHub annotates both jobs: "The job was not started because your
+account is locked due to a billing issue." Therefore no hosted test or browser
+result was produced. The implementation is pushed on
+`codex/strategic-complexity-expansion`; [PR #2](https://github.com/The-Outsider-97/chronos/pull/2)
+remains draft and is not merged. Account eligibility must be restored and the
+workflow rerun before claiming hosted verification. The local browser-tool
+installation also failed because registry.npmjs.org could not be resolved.
+See `strategic-expansion-validation.json` for machine-readable status.
+
 ## Modules and architectural choices
 
 | Existing layer | Changes |
