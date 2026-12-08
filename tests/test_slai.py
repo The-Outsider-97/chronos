@@ -362,8 +362,9 @@ class WholeGame(unittest.TestCase):
             self.assertEqual(pipe["episodesFinished"], 6)
             self.assertGreater(pipe["decisionsRecorded"], 6)
             self.assertGreater(pipe["optimizerSteps"], 0)
-            self.assertIn("npc:veteran", store)                                                  # what was learned about the opponent was saved
-            self.assertGreater(store["npc:veteran"]["pred_total"], 0)
+            saved = [k for k in store if k.startswith("npc:veteran:")]                           # what was learned about the opponent was saved, per rule configuration
+            self.assertEqual(len(saved), 1, list(store))
+            self.assertGreater(store[saved[0]]["pred_total"], 0)
             self.assertGreater(st["stats"]["tactic_hits"], 0)
             reads = [rec.get("reads") for m in results for rec in m.history if rec.get("reads")]
             self.assertTrue(reads)

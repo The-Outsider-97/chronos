@@ -18,3 +18,10 @@
   reproducible factorial and controlled search benchmarks. See
   [implementation and evidence](docs/STRATEGIC_EXPANSION.md) for verified results
   and unresolved verification and balance limits.
+- Fixed a crash after any turn in which a player used a tactical delay against SLAI (the opponent reader rejected the `delay` entry as a piece; regression test added).
+- Integration fixes after merging: opponent models stay keyed per kind of opponent *and*
+  rule configuration, while the panel and the explanation show the readable kind
+  plus a short rule-set tag; the stored-model test expects the new key form; a
+  reordered opponent sample is kept only while it is still a legal plan; the
+  rules error for bad delay settings now names the delay settings; `.e2e-artifacts/`
+  is ignored by git.

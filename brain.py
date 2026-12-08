@@ -88,10 +88,16 @@ class ModelBook:
                 self._save(key, self.models[key].to_json())
 
 
-def opponent_key(match: Match, side: int) -> str:
+def opponent_kind(match: Match, side: int) -> str:
+    """The readable kind of the opponent ('player', 'npc:veteran', 'slai'), without the rule configuration it is stored under."""
     seat = match.seats[1 - side]
-    opponent = "player" if seat["kind"] == "player" else f"npc:{seat.get('level', 'veteran')}" if seat["kind"] == "npc" else "slai"
-    return f"{opponent}:{match.rules.fingerprint()}"
+    return "player" if seat["kind"] == "player" else f"npc:{seat.get('level', 'veteran')}" if seat["kind"] == "npc" else "slai"
+
+
+def opponent_key(match: Match, side: int) -> str:
+    """The key an opponent model is stored under: the kind of opponent *and* the full rule configuration (moves per turn, delays ...), because habits learned under one
+    configuration do not describe play under another."""
+    return f"{opponent_kind(match, side)}:{match.rules.fingerprint()}"
 
 
 def state_of(record: dict[str, Any], rules: R.Rules, key: str = "before") -> State:
@@ -231,7 +237,7 @@ class SlaiBrain:
         explanation = {
             "side": side, "turn": state.turn, "style": final.style, "styleLabel": STYLE_LABELS[final.style], "learnerChose": chosen, "learner": learner_info,
             "ms": round(ms, 1), "stages": stages, "tags": sorted(tags), "tactics": used, "masked": masked, "priors": {s: round(prior[s], 3) for s in STYLES},
-            "styleValues": {s: round(v, 3) for s, v in style_value.items()}, "opponent": {**model.view(), "key": key_opp}, "search": {
+            "styleValues": {s: round(v, 3) for s, v in style_value.items()}, "opponent": {**model.view(), "key": opponent_kind(match, side), "ruleSet": match.rules.fingerprint()[:8]}, "search": {
                 "samples": result.samples, "simulations": result.sims, "candidates": len(result.candidates), "securityLevel": round(result.security, 3),
                 "lookaheadTurns": result.lookahead_turns,
                 "lambda": info["lambda"], "probability": info["probability"], "overridden": info["overridden"], "truncated": result.truncated,
@@ -268,7 +274,7 @@ class SlaiBrain:
             if str(side) in record.get("reads", {}):
                 continue
             foe = 1 - side
-            plan = [(R.piece_from_id(m["piece"]), m["to"][0] * rules.size + m["to"][1]) for m in record["plans"][foe]]
+            plan = R.parse_plan(before, foe, record["plans"][foe])                  # understands delays as well as movements
             model = self.book.get(opponent_key(match, side))
             style = model.observe(before, foe, plan)
             if self.config.opponent_learning == "persist":

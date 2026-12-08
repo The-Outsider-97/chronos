@@ -20,7 +20,7 @@ from applications.chronos import rules as R
 from applications.chronos.app import ChronosApp, load_settings
 from applications.chronos.brain import opponent_key
 from applications.chronos.bridge import SlaiBridge
-from applications.chronos.heur import Ctx, STYLES, random_plan, situation
+from applications.chronos.heur import Ctx, STYLES, build_plan, random_plan, situation
 from applications.chronos.learner import ChronosLearner, FEATURES, feature_vector, schema_fingerprint
 from applications.chronos.match import DEPLOYMENT, Match, describe_turn, seats_for
 from applications.chronos.opponent import OpponentModel
@@ -372,6 +372,27 @@ class Integration(unittest.TestCase):
             report = run_batch(cfg, Path(directory))
             self.assertEqual(len(report["records"]), 2)
             self.assertEqual(report["config"]["moves_per_turn"], 6)
+
+    def test_slai_reads_an_opponent_plan_that_contains_a_delay(self):
+        """Regression: the revealed plan of a resolved turn holds ``delay`` entries, which the opponent reader must accept (it used to reject them as pieces)."""
+        with tempfile.TemporaryDirectory() as directory:
+            brain, store = make_brain(Path(directory), learning="train", think_ms=80, samples=4, per_style=1)
+            rules = R.Rules(moves_per_turn=5, tactical_delays=True)
+            m = Match("delay-read", "player-slai", rules, seats_for("player-slai"), seed=5)
+            m.begin_deployment()
+            for side in (0, 1):
+                m.submit_formation(side, R.formation_tiles(rules, side, "classic"))
+            plan, _ = brain.decide_plan(m, 1)
+            m.submit_plan(1, plan)
+            base = build_plan(Ctx(m.state, 0), "core_rush", random.Random(0), noise=0.0, moves=4)
+            delayed = next(iter(R.delay_variants(m.state, 0, base)))
+            self.assertIn(R.DELAY, delayed)
+            m.submit_plan(0, delayed)
+            record = m.resolve()
+            self.assertEqual(sum(1 for item in record["plans"][0] if item["piece"] == "delay"), 1)
+            brain.observe(m, record)                                               # raised RuleError("'delay' is not a piece") before the fix
+            self.assertIn("1", record["reads"])
+            self.assertGreater(next(iter(store.values()))["delay_rate"], 0.1)
 
 
 if __name__ == "__main__":

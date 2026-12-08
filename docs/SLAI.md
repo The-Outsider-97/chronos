@@ -27,7 +27,7 @@ therefore reads the position, the opponent's habits and its own learned policy, 
 4. **Opponent model.** Every revealed plan is read as a style and counted, with older turns fading. A plan that none of the styles explains is read as `probe`; that
    means "unexplained", not an intent ([CLASSIFIER_CALIBRATION.md](CLASSIFIER_CALIBRATION.md)). A saved model that fails validation (negative or non-finite counts, impossible
    rates, malformed openings) is never used: it is moved aside with the reason and a fresh model starts. The model is kept per *kind* of opponent (a person, each NPC
-   level) in the database, so it carries over between games. Its confidence rises when its forecasts come true.
+   level) and per rule configuration (moves per turn, delays: the stored key ends in the rules fingerprint) in the database, so it carries over between games. Its confidence rises when its forecasts come true.
 5. **Search.** Candidate plans in every feasible style are resolved by the *real rules engine* against plans sampled from the opponent model, forming a matrix
    game. Each plan is scored by its expected value and by the security level of an approximate equilibrium mix (fictitious play). The weight λ of the equilibrium
    part falls as the model proves itself: unknown opponents get safe, unpredictable play; read opponents get exploited. The search is time-boxed (Settings →

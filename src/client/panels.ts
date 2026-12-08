@@ -199,7 +199,7 @@ function explanationCard(app: App, e: Explanation, title: string): HTMLElement {
   if (e.tactics?.length) card.append(h("div", { class: "block" }, h("h4", { text: "Tactics consulted (governed knowledge)" }), h("ul", { class: "plain" }, e.tactics.slice(0, 3).map((t) => h("li", { text: t.note })))));
   if (e.opponent) {
     const o = e.opponent;
-    card.append(h("div", { class: "block" }, h("h4", { text: `Reading the opponent (${o.key})` }), kv([
+    card.append(h("div", { class: "block" }, h("h4", { text: `Reading the opponent (${o.key}${o.ruleSet ? ` · rule set ${o.ruleSet}` : ""})` }), kv([
       ["Likely style", `${label(o.likelyStyle)} · confidence ${pct(o.confidence)}`],
       ["Games / turns seen", `${o.games} / ${o.turnsSeen}`],
       ["Forecast hit rate", o.forecastTotal ? `${o.forecastHits} of ${o.forecastTotal}` : "no forecasts yet"],
@@ -300,7 +300,7 @@ function settingsPanel(app: App, body: HTMLElement): void {
     toggle("Show tiles the enemy threatens", "show_threats", "Public information only."),
     toggle("Ask before resigning", "confirm_resign"),
     h("div", { class: "block" }, h("h4", { text: "What SLAI has learned about opponents" }),
-      h("p", { class: "small muted", text: "It keeps a model of each kind of opponent (a person, each NPC level) and refines it every turn." }),
+      h("p", { class: "small muted", text: "It keeps a model of each kind of opponent (a person, each NPC level) for each rule configuration (moves per turn, delays) and refines it every turn." }),
       h("div", { class: "actions" },
         h("button", { class: "btn small", type: "button", text: "Forget opponent models", on: { click: () => void api.forgetOpponents().then(() => toast("Opponent models cleared.", { kind: "ok" })).catch((e) => app.fail(e)) } }),
         h("button", { class: "btn small", type: "button", text: "Back up my games", on: { click: () => void api.backup().then(() => toast("Backup written.", { kind: "ok" })).catch((e) => app.fail(e)) } }))),

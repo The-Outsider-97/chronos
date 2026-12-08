@@ -37,7 +37,7 @@ export interface Stats { [key: string]: number }
 export interface StyleValue { style: string; value: number; worst: number; risk: number; moves: number }
 export interface Tactic { id: string; note: string; favors: Record<string, number> }
 export interface OpponentView {
-  key: string; games: number; turnsSeen: number; confidence: number; distribution: Record<string, number>; likelyStyle: string; movesMean: number;
+  key: string; ruleSet?: string; games: number; turnsSeen: number; confidence: number; distribution: Record<string, number>; likelyStyle: string; movesMean: number;
   strategosRate: number; forecastHits: number; forecastTotal: number; features: Record<string, number>;
 }
 /** What the SLAI player thought about one of its turns (stored only once the turn has been played). */

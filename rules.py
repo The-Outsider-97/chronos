@@ -84,7 +84,7 @@ class Rules:
         if (any(type(v) is not int for v in (self.moves_per_turn, self.win_points, self.max_turns, self.max_delays))
                 or not 1 <= self.moves_per_turn <= PIECES_PER_SIDE or not 1 <= self.win_points <= 40 or not 4 <= self.max_turns <= 400
                 or type(self.tactical_delays) is not bool or not 0 <= self.max_delays <= 1):
-            raise RuleError("rules", "Moves per turn, points to win and the turn limit are out of range.")
+            raise RuleError("rules", "Moves per turn, points to win, the turn limit and the tactical-delay settings must be whole numbers (and true/false for delays) within range.")
 
     def validate_new_match(self) -> None:
         """New games offer 3..6 slots; historical 1..9-slot documents remain readable and resumable."""

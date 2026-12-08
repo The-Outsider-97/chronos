@@ -94,7 +94,7 @@ def validate_model(data: dict[str, Any]) -> dict[str, Any]:
             moves.append([mv[0], mv[1]])
         movement = R.movement_orders([tuple(m) for m in moves])
         if len({m[0] for m in movement}) != len(movement) or moves.count(list(R.DELAY)) > 1 or moves[-1] == list(R.DELAY):
-            raise InvalidModel("an opening plan moves one piece twice")
+            raise InvalidModel("an opening plan moves one piece twice, delays more than once or ends in a delay")
         clean_openings[key] = {"plan": moves, "count": n}
     out["openings"] = clean_openings
     return out
@@ -226,7 +226,11 @@ class OpponentModel:
                 move = rng.choices(available, weights)[0]
                 remaining.remove(move)
                 ordered.append(move)
-            plan = ordered
+            try:                                                           # a reordering is a guess about habit: keep it only while it is still a legal plan
+                R.validate_plan(state, side, ordered)
+                plan = ordered
+            except R.RuleError:
+                pass
         if state.rules.tactical_delays and rng.random() < self.delay_rate:
             variants = R.delay_variants(state, side, plan)
             if variants:
