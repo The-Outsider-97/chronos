@@ -2,7 +2,7 @@
  *  The server is the authority on the game: this keeps what it sent, plays resolved turns back slot by slot, and never holds a plan that is not the person's own. */
 import { toast } from "../../../tools/web/src/ui.js";
 import { api, ApiError } from "./api.js";
-import { PlanDraft, formationProblem, repositionDeployment, replay } from "./logic.js";
+import { PlanDraft, armyKindOf, formationProblem, rematchOf, repositionDeployment, replay } from "./logic.js";
 export class App {
     boot;
     prefs;
@@ -16,6 +16,8 @@ export class App {
     formationKey = "classic";
     formationName = "";
     formationPrevious;
+    /** The army being deployed (Scouts; the rest are Wardens). Chosen with the formation, committed with it, and remembered for the next game. */
+    armyScouts = 6;
     busy = false;
     playback = null;
     reviewing = null; // index into history of a past turn being looked at, null for the live position
@@ -101,6 +103,7 @@ export class App {
         this.formationPieces = match.board.pieces.filter((p) => p.side === match.viewer && p.tile >= 0).map((p) => ({ piece: p.id, to: [Math.floor(p.tile / match.rules.size), p.tile % match.rules.size] }));
         this.formationKey = "classic";
         this.formationPrevious = undefined;
+        this.armyScouts = this.boot.rules.armies?.some((a) => a.scouts === this.armyScouts) ? this.armyScouts : this.boot.rules.classicScouts ?? 6;
         if (match.phase === "deployment" && match.viewer !== null)
             void this.loadFormationEditor(match.id);
         this.selected = null;
@@ -231,17 +234,38 @@ export class App {
             this.fail(error);
         }
     }
+    /** The army being deployed, with the kind of each piece. */
+    get army() { return this.boot.rules.armies?.find((a) => a.scouts === this.armyScouts); }
+    /** What one of the viewer's pieces is in the army being deployed (the server only learns the army when it is committed). */
+    deploymentKind(piece) { return this.army ? armyKindOf(this.army.kinds, piece.id) ?? piece.kind : piece.kind; }
     chooseFormation(key) {
         if (!this.canDeploy)
             return;
-        const preset = this.formationCatalog?.predefined.find((p) => p.key === key);
         const saved = this.formationCatalog?.saved.find((p) => `saved:${p.name}` === key);
+        if (saved)
+            this.armyScouts = saved.scouts; // a saved formation brings its army
+        const preset = saved ? undefined : this.formationCatalog?.predefined[String(this.armyScouts)]?.find((p) => p.key === key);
         if (preset || saved)
             this.formationPieces = (preset?.pieces ?? saved?.pieces ?? []).map((p) => ({ ...p, to: [...p.to] }));
         this.formationPrevious = saved?.name;
         if (saved)
             this.formationName = saved.name;
         this.formationKey = key;
+        this.selected = null;
+        this.changed();
+    }
+    /** A different army: a predefined formation is re-applied for it (its arrangement is the same shape of play); a custom or saved arrangement of the nine pieces is kept. */
+    chooseArmy(scouts) {
+        if (!this.canDeploy || !this.boot.rules.armies?.some((a) => a.scouts === scouts) || scouts === this.armyScouts)
+            return;
+        this.armyScouts = scouts;
+        const preset = this.formationCatalog?.predefined[String(scouts)]?.find((p) => p.key === this.formationKey);
+        if (preset)
+            this.formationPieces = preset.pieces.map((p) => ({ ...p, to: [...p.to] }));
+        else if (this.formationKey.startsWith("saved:")) {
+            this.formationKey = "custom";
+            this.formationPrevious = undefined;
+        }
         this.selected = null;
         this.changed();
     }
@@ -264,7 +288,7 @@ export class App {
     async saveFormation(rename = false) {
         if (!this.match || this.viewer === null || this.deploymentProblem)
             return;
-        const out = await this.run(() => api.saveFormation(this.match.id, this.viewer, this.formationPieces, this.formationName, rename ? this.formationPrevious : undefined));
+        const out = await this.run(() => api.saveFormation(this.match.id, this.viewer, this.formationPieces, this.formationName, this.armyScouts, rename ? this.formationPrevious : undefined));
         if (out && this.formationCatalog) {
             this.formationCatalog.saved = out.saved;
             this.formationPrevious = this.formationName.trim();
@@ -275,7 +299,7 @@ export class App {
     async confirmDeployment() {
         if (!this.canDeploy || !this.match || this.viewer === null || this.deploymentProblem)
             return;
-        const out = await this.run(() => api.deploy(this.match.id, this.viewer, this.formationPieces));
+        const out = await this.run(() => api.deploy(this.match.id, this.viewer, this.formationPieces, this.armyScouts));
         if (out)
             this.adopt(out.match);
     }
@@ -309,6 +333,11 @@ export class App {
         this.adopt(out.match);
         void this.refreshGames();
         void this.refreshSlai();
+    }
+    /** The next game with the same setup as the one just finished (``swap``: the other seat, when a seat is yours or the SLAI player's). Skips the home screen. */
+    async playAgain(swap = false) {
+        if (this.match)
+            await this.newGame(rematchOf(this.match, this.prefs, swap));
     }
     async select(id) {
         const out = await this.run(() => api.select(id));

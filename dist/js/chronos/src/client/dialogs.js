@@ -40,7 +40,7 @@ export function newGameDialog(app) {
     refresh();
     openDialog({
         title: "New game", eyebrow: "Chronos", size: "narrow",
-        body: h("div", { css: { display: "grid", gap: "1rem" } }, modes, help, sideField, levelField, labelled("Board", sizeSelect, { hint: "Six Scouts, two Wardens and one Strategos per side on every board size." }), labelled("Maximum execution slots", slots, { hint: "Shared by both players and fixed for the match. Each piece moves at most once per turn." }), labelled("Tactical delays", delays, { hint: "Optional: one empty execution slot before a later movement. A delay uses a slot and never replaces mandatory movements." })),
+        body: h("div", { css: { display: "grid", gap: "1rem" } }, modes, help, sideField, levelField, labelled("Board", sizeSelect, { hint: "Nine pieces per side on every board size. You choose your army (2 to 7 Scouts, the rest Wardens, one Strategos) when you deploy." }), labelled("Maximum execution slots", slots, { hint: "Shared by both players and fixed for the match. Each piece moves at most once per turn." }), labelled("Tactical delays", delays, { hint: "Optional: one empty execution slot before a later movement. A delay uses a slot and never replaces mandatory movements." })),
         actions: [{
                 label: "Start", kind: "primary", run: async () => {
                     await app.newGame({ mode, side, npcLevel: level, size: Number(sizeSelect.value), movesPerTurn: Number(slots.value), tacticalDelays: delays.checked });
@@ -74,12 +74,15 @@ export function gameOverDialog(app) {
     const headline = o.kind === "draw" ? "It's a draw" : you === null ? `${SIDE_NAME[o.winner]} wins` : o.winner === you ? "You win" : "You lose";
     const learning = app.decisions.filter((d) => d.kind === "learning").pop();
     const trained = learning?.learning?.head?.updated;
+    const swappable = m.mode !== "slai-slai"; // there is a seat to swap: yours, or the one the SLAI player watches from
     openDialog({
         title: headline, eyebrow: "Game over", size: "narrow", noCancel: true, cancelLabel: "Close",
         body: h("div", { css: { display: "grid", gap: ".7rem" } }, h("p", { text: `${o.detail || reasonText(o.reason, m.rules.winPoints)}` }), h("div", { class: "result-grid" }, h("span", { class: "muted", text: "Core points" }), h("b", { text: `P1 ${m.board.points[0]} · P2 ${m.board.points[1]}` }), h("span", { class: "muted", text: "Turns played" }), h("b", { text: String(m.turns) }), h("span", { class: "muted", text: "Reason" }), h("b", { text: reasonText(o.reason, m.rules.winPoints) }), learning ? h("span", { class: "muted", text: "SLAI learned" }) : null, learning ? h("b", { text: trained ? "Its policy was updated from this game." : "This game is recorded; the policy waits for more games before it updates." }) : null)),
         actions: [
             { label: "Review", run: () => { app.setReview(Math.max(0, app.history.length - 1)); return true; } },
-            { label: "New game", kind: "primary", run: () => { window.setTimeout(() => newGameDialog(app), 0); return true; } },
+            { label: "New game", run: () => { window.setTimeout(() => newGameDialog(app), 0); return true; } },
+            ...(swappable ? [{ label: "Play again, swap sides", run: () => { void app.playAgain(true); return true; } }] : []),
+            { label: "Play again", kind: "primary", run: () => { void app.playAgain(false); return true; } },
         ],
     });
 }

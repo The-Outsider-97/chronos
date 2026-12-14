@@ -19,7 +19,8 @@ export class BoardModel {
         if (m.phase === "deployment")
             return m.board.pieces.map((p) => {
                 const placement = app.formationPieces.find((f) => f.piece === p.id);
-                return placement ? { ...p, tile: indexOf(app.size, placement.to[0], placement.to[1]) } : p;
+                const mine = p.side === m.viewer; // the army being chosen is shown for the viewer's pieces only; the other side is hidden
+                return placement ? { ...p, kind: mine ? app.deploymentKind(p) : p.kind, tile: indexOf(app.size, placement.to[0], placement.to[1]) } : mine ? { ...p, kind: app.deploymentKind(p) } : p;
             });
         if (app.playback)
             return piecesFrom(m, app.playback.frames[app.playback.frame] ?? app.playback.record.before);

@@ -96,16 +96,19 @@ export function renderControls(app, root) {
             actions.append(item); };
     if (m?.phase === "deployment" && app.human) {
         const catalog = app.formationCatalog;
-        const select = h("select", { class: "input", attrs: { "aria-label": "Opening formation" } }, (catalog?.predefined ?? []).map((p) => h("option", { value: p.key, text: p.label, selected: p.key === app.formationKey })), h("option", { value: "custom", text: "Custom", selected: app.formationKey === "custom" }), (catalog?.saved ?? []).map((p) => h("option", { value: `saved:${p.name}`, text: `Saved: ${p.name}`, selected: `saved:${p.name}` === app.formationKey })));
+        const select = h("select", { class: "input", attrs: { "aria-label": "Opening formation" } }, (catalog?.predefined[String(app.armyScouts)] ?? []).map((p) => h("option", { value: p.key, text: p.label, selected: p.key === app.formationKey })), h("option", { value: "custom", text: "Custom", selected: app.formationKey === "custom" }), (catalog?.saved ?? []).map((p) => h("option", { value: `saved:${p.name}`, text: `Saved: ${p.name} (${p.scouts} Scouts)`, selected: `saved:${p.name}` === app.formationKey })));
         select.addEventListener("change", () => app.chooseFormation(select.value));
+        const classic = app.boot.rules.classicScouts ?? 6;
+        const armySelect = h("select", { class: "input", attrs: { "aria-label": "Starting army" } }, (app.boot.rules.armies ?? []).map((a) => h("option", { value: String(a.scouts), text: `${a.label}${a.scouts === classic ? " (Classic)" : ""}`, selected: a.scouts === app.armyScouts })));
+        armySelect.addEventListener("change", () => app.chooseArmy(Number(armySelect.value)));
         const name = h("input", { class: "input", value: app.formationName, attrs: { "aria-label": "Custom formation name", maxlength: "80" } });
         name.addEventListener("input", () => { app.formationName = name.value; });
         const confirm = () => {
             openDialog({ title: "Confirm this deployment?", size: "narrow",
-                body: h("p", { text: "Your arrangement is locked after confirmation. Both formations are revealed together, then planning begins." }),
+                body: h("p", { text: `Your ${app.army?.label ?? "army"} and its arrangement are locked after confirmation. Both are revealed together, then planning begins.` }),
                 actions: [{ label: "Confirm deployment", kind: "primary", run: async () => { await app.confirmDeployment(); return true; } }] });
         };
-        blocks.push(h("section", { class: "card flat formation-editor" }, h("h3", { text: "Opening formation" }), h("p", { class: "small", text: "Choose a formation or arrange your own. Select a piece and another home-rank tile to swap them; dragging and keyboard selection work too. The opponent's arrangement stays hidden until both confirm." }), labelled("Formation", select), h("p", { class: "small", attrs: { role: "status", "aria-live": "polite" }, text: app.deploymentProblem ?? "Valid deployment: all nine pieces are on the home rank." }), h("div", { class: "actions" }, h("button", { class: "btn", type: "button", text: "Reset to Classic", disabled: !app.canDeploy, on: { click: () => app.chooseFormation("classic") } }), h("button", { class: "btn primary", type: "button", text: "Confirm deployment", disabled: !app.canDeploy || !!app.deploymentProblem, on: { click: confirm } })), labelled("Custom formation name", name), h("div", { class: "actions" }, h("button", { class: "btn", type: "button", text: "Save / update", disabled: !app.canDeploy || !!app.deploymentProblem, on: { click: () => void app.saveFormation() } }), h("button", { class: "btn", type: "button", text: "Rename and save", disabled: !app.canDeploy || !app.formationPrevious || !!app.deploymentProblem, on: { click: () => void app.saveFormation(true) } }))));
+        blocks.push(h("section", { class: "card flat formation-editor" }, h("h3", { text: "Opening formation" }), h("p", { class: "small", text: "Choose your army (at least 2 Scouts, 1 Warden and the Strategos), then a formation or your own arrangement. Select a piece and another home-rank tile to swap them; dragging and keyboard selection work too. The opponent's army and arrangement stay hidden until both confirm." }), labelled("Army", armySelect, { hint: "Wardens are worth more than Scouts in material and core points, but they reach less far. Classic is 6 Scouts and 2 Wardens." }), labelled("Formation", select), h("p", { class: "small", attrs: { role: "status", "aria-live": "polite" }, text: app.deploymentProblem ?? "Valid deployment: all nine pieces are on the home rank." }), h("div", { class: "actions" }, h("button", { class: "btn", type: "button", text: "Reset to Classic formation", disabled: !app.canDeploy, on: { click: () => app.chooseFormation("classic") } }), h("button", { class: "btn primary", type: "button", text: "Confirm deployment", disabled: !app.canDeploy || !!app.deploymentProblem, on: { click: confirm } })), labelled("Custom formation name", name), h("div", { class: "actions" }, h("button", { class: "btn", type: "button", text: "Save / update", disabled: !app.canDeploy || !!app.deploymentProblem, on: { click: () => void app.saveFormation() } }), h("button", { class: "btn", type: "button", text: "Rename and save", disabled: !app.canDeploy || !app.formationPrevious || !!app.deploymentProblem, on: { click: () => void app.saveFormation(true) } }))));
     }
     else if (m && app.human && m.phase !== "over") {
         const need = app.viewer !== null ? m.required[app.viewer] : { min: 1, max: m?.rules.movesPerTurn ?? app.boot.rules.movesPerTurn };
@@ -190,6 +193,7 @@ function explanationCard(app, e, title) {
             ["Likely style", `${label(o.likelyStyle)} · confidence ${pct(o.confidence)}`],
             ["Games / turns seen", `${o.games} / ${o.turnsSeen}`],
             ["Forecast hit rate", o.forecastTotal ? `${o.forecastHits} of ${o.forecastTotal}` : "no forecasts yet"],
+            o.calibration ? ["Forecast calibration", `sharpness ×${num(o.calibration.beta)} · Brier ${num(o.calibration.brier, 3)} (raw ${num(o.calibration.brierRaw, 3)}) · ${o.shifts ?? 0} change${o.shifts === 1 ? "" : "s"} of habit detected`] : ["Forecast calibration", "–"],
             ["Aggression · core · defence", `${pct(o.features["aggression"])} · ${pct(o.features["core_pref"])} · ${pct(o.features["defence"])}`],
         ])));
     }
@@ -244,8 +248,40 @@ function slaiPanel(app, body) {
     const agents = s?.agents;
     if (agents)
         body.append(h("section", { class: "card flat" }, h("h3", { class: "cap-title", text: `SLAI agents (${agents.ready} of ${agents.total} ready)` }), h("ul", { class: "agents" }, Object.entries(agents.agents).map(([name, a]) => h("li", { class: a.state === "ready" ? "real" : "lite" }, h("b", { text: a.label || name }), h("span", { text: a.state }), a.error ? h("small", { class: "muted", text: a.error }) : h("small", { class: "muted", text: `${a.calls} calls · ${a.failures} failed · ${a.timeouts} timed out` })))), h("p", { class: "small muted", text: `Planning masked ${agents.planning.stylesMasked} styles · Risk opinions ${agents.risk.verdicts}, vetoes ${agents.risk.vetoes}` })));
+    if (agents)
+        learningLoops(body, s, agents);
     if (s?.tactics)
         body.append(h("p", { class: "small muted", text: `Knowledge: ${s.tactics.tactics} tactics in the governed repository${s.tactics.opened ? "" : " (not opened: using the built-in library)"}, ${s.tactics.searches} searches.` }));
+}
+const checkLine = (c) => !c ? "not run yet" : c.status === "checked"
+    ? `${(c.verdict ?? "").replace(/_/g, " ")} · ${c.cases} cases from ${c.games} games${c.errorRatio != null ? ` · error ratio ${num(c.errorRatio, 3)}` : ""}${c.violations ? ` · ${c.violations} bound violations` : ""}`
+    : `not checked (${c.reason ?? "unavailable"})`;
+/** Predicting, adapting, control and independent evaluation of the SLAI player, each with the evidence it has so far (and what it does not show). */
+function learningLoops(body, s, agents) {
+    const p = agents.prediction;
+    if (p) {
+        const skill = p.skill === null ? "no reconciled forecasts yet" : p.skill > 0.02 ? `better than "nothing changes" by ${pct(p.skill)}` : p.skill < -0.02 ? `worse than "nothing changes" by ${pct(-p.skill)}` : `no better than "nothing changes"`;
+        body.append(h("section", { class: "card flat" }, h("h3", { class: "cap-title", text: "Predicting (advisory, never steers a move)" }), kv([
+            ["Points margin, 2 turns ahead", `${p.cases} answered forecasts from ${p.games} games · ${skill}`],
+            ["Mean error · baseline", `${num(p.mae, 3)} · ${num(p.baselineMae, 3)}`],
+            ["Agent answers", `${p.issued} issued · ${p.limited} limited · ${p.abstained} abstained · ${p.baselineOnly} baseline only`],
+            ["Models chosen", Object.entries(p.models).map(([k, v]) => `${k} ${v}`).join(", ") || "–"],
+            ["Independent check", checkLine(agents.checks?.["forecast"])]
+        ])));
+    }
+    const live = Object.values(s?.control ?? {});
+    const control = agents.checks?.["control"];
+    if (live.length || control) {
+        const g = live.at(-1);
+        body.append(h("section", { class: "card flat" }, h("h3", { class: "cap-title", text: "Control (search effort)" }), kv([
+            g ? ["Effort now", `${pct(g.scale)} of the configured search · load ${pct(g.load)} of the time box (target ${pct(g.target)})`] : null,
+            g ? ["Decisions · cut short", `${g.decisions} · ${g.cuts}`] : null,
+            ["Independent check", checkLine(control)]
+        ].filter((r) => r !== null))));
+    }
+    const d = Object.entries(s?.deployment ?? {});
+    if (d.length)
+        body.append(h("section", { class: "card flat" }, h("h3", { class: "cap-title", text: "Deployment (army and formation)" }), kv(d.map(([seat, v]) => [`Seat ${Number(seat) + 1}`, `${v.scouts} Scouts · ${v.formation.replace(/_/g, " ")} · prior ${num(v.prior)} · score ${num(v.score)} · ${v.gamesRecorded} games recorded against this opponent`]))));
 }
 function scoreboardPanel(app, body) {
     const sb = app.games?.scoreboard;

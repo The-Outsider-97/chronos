@@ -68,11 +68,19 @@ export function planProblem(plan, required) {
         return `A plan has at most ${required.max} moves.`;
     return null;
 }
+export function rematchOf(m, prefs, swap) {
+    const slaiSeat = m.seats.findIndex((s) => s.kind === "slai");
+    const seated = m.mode === "npc-slai" ? (slaiSeat === 1 ? 1 : 0) : m.viewer ?? (prefs.side === 1 ? 1 : 0);
+    const side = m.mode === "slai-slai" || !swap ? seated : seated === 0 ? 1 : 0;
+    return { mode: m.mode, side, npcLevel: m.seats.find((s) => s.kind === "npc")?.level ?? prefs.npc_level, size: m.rules.size, movesPerTurn: m.rules.movesPerTurn, tacticalDelays: m.rules.tacticalDelays ?? false };
+}
+/** The kind of one of a side's pieces ("A5", "B5" ...) in an army whose nine kinds are listed by piece number. */
+export function armyKindOf(kinds, id) { return kinds[Number(id.slice(1)) - 1]; }
 export function formationProblem(pieces, zone, size, side) {
     if (pieces.length !== 9 || new Set(pieces.map((p) => p.piece)).size !== 9)
         return "Deploy each of your nine pieces exactly once.";
     if (pieces.some((p) => !new RegExp(`^${side === 0 ? "A" : "B"}[1-9]$`).test(p.piece) || p.action === "delay"))
-        return "Use only your six Scouts, two Wardens and one Strategos.";
+        return "Use only your own nine pieces.";
     if (pieces.some((p) => p.to.length !== 2 || !p.to.every(Number.isInteger) || !inside(size, p.to[0], p.to[1])))
         return "Use whole-number board coordinates.";
     const tiles = pieces.map((p) => indexOf(size, p.to[0], p.to[1]));
