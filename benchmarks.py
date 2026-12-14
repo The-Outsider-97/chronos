@@ -196,13 +196,14 @@ def exact_successors(state: R.State, limit: int = 10000) -> dict[str, Any]:
     return {'submittedPairs': str(pairs), 'fullyExecutedPairs': fully_executed, 'distinctSuccessors': len(successors), 'complete': True}
 
 
-def _formation_game(rules: R.Rules, own: str, foe: str, side: int, seed: int, style: str) -> dict[str, Any]:
+def _formation_game(rules: R.Rules, own: str, foe: str, side: int, seed: int, style: str, own_scouts: int = R.CLASSIC_SCOUTS, foe_scouts: int = R.CLASSIC_SCOUTS) -> dict[str, Any]:
     """Scripted factorial balance screen, not an estimate of optimal-play formation strength."""
     match = Match('formation-screen', 'npc-slai', rules,
                   [{'kind': 'slai' if s == side else 'npc', 'level': 'regular'} for s in (0, 1)], seed=seed)
     match.begin_deployment()
     for s in (0, 1):
-        match.submit_formation(s, R.formation_tiles(rules, s, own if s == side else foe))
+        scouts = own_scouts if s == side else foe_scouts
+        match.submit_formation(s, R.formation_tiles(rules, s, own if s == side else foe, scouts), scouts)
     first_core, delays, effective, plans_seen, states = None, 0, 0, set(), set()
     raw_branching, latency, cancelled, movements = [], [], 0, 0
     while not match.over:
@@ -245,7 +246,7 @@ def _formation_game(rules: R.Rules, own: str, foe: str, side: int, seed: int, st
         if first_core is None and any(match.state.core_points()):
             first_core = record['turn']
     end = match.outcome
-    return {'size': rules.size, 'slots': rules.moves_per_turn, 'delays': rules.tactical_delays, 'ownFormation': own, 'foeFormation': foe,
+    return {'size': rules.size, 'slots': rules.moves_per_turn, 'delays': rules.tactical_delays, 'ownFormation': own, 'foeFormation': foe, 'ownScouts': own_scouts, 'foeScouts': foe_scouts,
             'side': side, 'seed': seed, 'opponent': style, 'result': 'draw' if end.winner is None else 'win' if end.winner == side else 'loss',
             'reason': end.reason, 'turns': len(match.history), 'firstCoreTurn': first_core, 'strategosAlive': int(match.state.strategos_alive(side)),
             'delayTurns': delays, 'positiveDelayCounterfactuals': effective, 'uniquePlans': len(plans_seen), 'observedSuccessors': len(states),
@@ -339,6 +340,113 @@ def expansion_screen(*, trials: int = 4, sizes: tuple[int, ...] = R.SIZES, seed:
     return report
 
 
+def army_screen(*, trials: int = 6, size: int = 9, seed: int = 20261214, max_turns: int = 40, formations: tuple[str, ...] = ('classic',),
+                output: Path | None = None) -> dict[str, Any]:
+    """Round robin of all armies (2-7 Scouts) against each other, mirrored by side, with the same scripted policies as the formation screen.
+
+    It answers one narrow question: does a scripted player do systematically better with some composition? It does not say what strong or human players would do.
+    A Warden is worth twice a Scout in material and in core points, so a Warden-heavy army is expected to score higher here; the report shows how much, and does not
+    call any composition balanced."""
+    if trials < 2 or size not in R.SIZES:
+        raise ValueError('use at least two seeds and a supported board size')
+    rules = R.Rules(size=size, max_turns=max_turns)
+    records = []
+    started = time.perf_counter()
+    for own, foe, formation in itertools.product(R.ARMY_SCOUTS, R.ARMY_SCOUTS, formations):
+        for trial, side in itertools.product(range(trials), (0, 1)):
+            records.append(_formation_game(rules, formation, formation, side, seed+trial, ('core_rush', 'hunt', 'guard', 'contest')[trial % 4], own, foe))
+    by_army = {}
+    for n in R.ARMY_SCOUTS:
+        vs_field = [r for r in records if r['ownScouts'] == n and r['foeScouts'] != n]
+        mirror = [r for r in records if r['ownScouts'] == n and r['foeScouts'] == n]
+        by_army[str(n)] = {'label': R.army_label(n), 'material': sum(R.VALUE[k] for k in R.army_kinds(n)), 'versusOtherArmies': _screen_summary(vs_field),
+                           'mirror': _screen_summary(mirror)}
+    matrix = {f'{a}/{b}': _screen_summary([r for r in records if r['ownScouts'] == a and r['foeScouts'] == b]) ['score'] for a, b in itertools.product(R.ARMY_SCOUTS, repeat=2)}
+    ranked = sorted(R.ARMY_SCOUTS, key=lambda n: by_army[str(n)]['versusOtherArmies']['score'], reverse=True)
+    spread = by_army[str(ranked[0])]['versusOtherArmies']['score'] - by_army[str(ranked[-1])]['versusOtherArmies']['score']
+    report = {'schema': 'chronos.army.screen.v1', 'rules': R.RULES_VERSION,
+              'config': {'trials': trials, 'seed': seed, 'size': size, 'maxTurns': max_turns, 'formations': formations,
+                         'policy': 'scripted core rush versus core rush/hunt/guard/contest, both seats, every ordered pair of armies'},
+              'summary': _screen_summary(records), 'byArmy': by_army, 'scoreMatrix': matrix, 'ranking': ranked, 'bestMinusWorstScore': spread,
+              'verdict': ('The scripted players score differently with different armies; the compositions are not balanced against each other for such players.'
+                          if spread > 0.1 else 'No large systematic difference between compositions for these scripted players (not evidence of balance for strong or human play).'),
+              'wallSeconds': time.perf_counter()-started,
+              'limits': ['Scripted policies only: not optimal play, not human play, and not SLAI search.',
+                         'Intervals cluster by seed; a handful of seeds cannot establish balance.',
+                         'The composition rule (at least 2 Scouts, 1 Warden, 1 Strategos) was set by the product, not tuned from this screen.']}
+    if output is not None:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(json.dumps(report, indent=2)+'\n', encoding='utf-8')
+    return report
+
+
+def governor_study(*, games: int = 12, size: int = 11, think_ms: int = 120, samples: int = 28, per_style: int = 5, seed: int = 20261214, max_turns: int = 24,
+                   bridge: Any = None, output: Path | None = None) -> dict[str, Any]:
+    """Paired comparison on identical positions: the same search with its full configured effort (``fixed``) against the budget governor, under a time box tight
+    enough that the fixed search is sometimes cut short.
+
+    Every position is searched twice (the game continues with the fixed search's plan, so both see the same positions). Per position the case is: reference = the
+    target decision time, candidate = governed time, baseline = fixed time (squared error), and a bound check that is violated when a search was cut short. The
+    cases are handed to the Evaluation Agent (``control`` profile) through ``bridge`` when it is available; otherwise the answer is *not checked*, never a local
+    recomputation. What this does NOT show is play strength: a governed search looks at fewer plans. The mean effort is reported next to the timing."""
+    from .control import BudgetGovernor, TARGET
+    if games < 1 or size not in R.SIZES or think_ms < 20:
+        raise ValueError('games must be positive, size supported and think_ms at least 20')
+    target = TARGET * think_ms
+    records, rows = [], []
+    rules = R.Rules(size=size, max_turns=max_turns)
+    warm = 1.0                                              # as in play: each game's governor starts where the previous one ended
+    for game in range(games):
+        match = Match(f'gov-{game}', 'npc-slai', rules, [{'kind': 'slai' if s == 0 else 'npc', 'level': 'veteran'} for s in (0, 1)], seed=seed+game)
+        match.begin_deployment()
+        for s in (0, 1):
+            match.submit_formation(s, R.formation_tiles(rules, s, R.FORMATION_NAMES[(game + s) % 5]))
+        npc = Npc('veteran', seed+game)
+        model = opponent.OpponentModel('frozen')
+        governor = BudgetGovernor(start=warm)
+        while not match.over:
+            if match.phase == 'choice':
+                for s in (0, 1):
+                    if match.needs_choice(s):
+                        match.submit_choice(s, R.CONTINUE)
+                continue
+            state = match.state
+            outcomes = {}
+            for name in ('fixed', 'governed'):
+                n, k = (samples, per_style) if name == 'fixed' else governor.effort(samples, per_style)
+                t0 = time.perf_counter()
+                result = search.run_search(state, 0, model, list(heur.STYLES), random.Random(decision_seed(seed, game, match.turn, 0)), per_style=k, samples=n,
+                                           time_limit_s=think_ms/1000.0)
+                ms = (time.perf_counter()-t0)*1000.0
+                if name == 'governed':
+                    governor.update(ms, float(think_ms), result.truncated)
+                outcomes[name] = (ms, result.truncated, n)
+                if name == 'fixed':
+                    plan = list(max(result.candidates, key=lambda c: c.mean).plan)
+            rows.append({'game': game, 'turn': match.turn, 'fixedMs': outcomes['fixed'][0], 'governedMs': outcomes['governed'][0], 'fixedCut': outcomes['fixed'][1],
+                         'governedCut': outcomes['governed'][1], 'governedSamples': outcomes['governed'][2]})
+            records.append({'block': f'game{game}', 'reference': [target], 'candidate': [outcomes['governed'][0]], 'baseline': [outcomes['fixed'][0]],
+                            'checked': {'values': [float(outcomes['governed'][1])], 'lower': [0.0], 'upper': [0.0]}})
+            match.submit_plan(0, plan)
+            match.submit_plan(1, npc.plan(match.state, 1))
+            match.resolve()
+        warm = governor.scale
+    check = bridge.independent_check('control', records) if bridge is not None else {'status': 'not checked', 'reason': 'no Evaluation Agent was given'}
+    n = len(rows)
+    report = {'schema': 'chronos.governor.study.v1', 'rules': R.RULES_VERSION, 'config': {'games': games, 'size': size, 'thinkMs': think_ms, 'samples': samples, 'perStyle': per_style,
+                                                                                         'targetMs': target, 'seed': seed},
+              'positions': n, 'fixed': {'meanMs': statistics.fmean(r['fixedMs'] for r in rows), 'cutShort': sum(r['fixedCut'] for r in rows)},
+              'governed': {'meanMs': statistics.fmean(r['governedMs'] for r in rows), 'cutShort': sum(r['governedCut'] for r in rows),
+                           'meanSamples': statistics.fmean(r['governedSamples'] for r in rows), 'configuredSamples': samples},
+              'independentCheck': check,
+              'limits': ['Timing of this machine and moment; the numbers are not portable.', 'Effort is reduced to save time: nothing here says the governed decisions are as good.',
+                         'The Evaluation Agent recomputes the comparison from the records it is given; it cannot tell whether the records are honest.']}
+    if output is not None:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(json.dumps(report, indent=2)+'\n', encoding='utf-8')
+    return report
+
+
 def expansion_search_probe(*, seed: int = 20261207, samples: int = 6, candidate_limit: int = 32) -> dict[str, Any]:
     """Fixed matrix ceilings, all board/slot/delay combinations and all predefined deployments.
 
@@ -383,6 +491,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--baseline-dir', type=Path)
     parser.add_argument('--expansion', action='store_true', help='full formation/slot/delay factorial screening experiment')
     parser.add_argument('--search-probe', action='store_true', help='fixed-budget search/memory probe across all new configurations')
+    parser.add_argument('--armies', action='store_true', help='round robin of all armies (2-7 Scouts) with scripted players')
+    parser.add_argument('--governor', action='store_true', help='fixed search budget against the budget governor, re-checked by the Evaluation Agent when available')
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--trials', type=int, default=4)
     parser.add_argument('--seed', type=int, default=20261301)
@@ -392,7 +502,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--per-style', type=int, default=3)
     parser.add_argument('--max-turns', type=int, default=40)
     parser.add_argument('--candidate-limit', type=int, default=32)
+    parser.add_argument('--think-ms', type=int, default=120, help='time box of the governor study')
     args = parser.parse_args(argv)
+    if args.armies:
+        report = army_screen(trials=args.trials, size=args.sizes[0], seed=args.seed, max_turns=args.max_turns, output=args.output)
+        print(json.dumps({k: report[k] for k in ('ranking', 'bestMinusWorstScore', 'verdict', 'wallSeconds')}, indent=2))
+        return 0
+    if args.governor:
+        from .bridge import SlaiBridge
+        bridge = SlaiBridge(enabled=('evaluation',)).start()
+        try:
+            report = governor_study(games=args.trials, size=args.sizes[0], think_ms=args.think_ms, samples=args.samples, per_style=args.per_style, seed=args.seed, max_turns=args.max_turns,
+                                    bridge=bridge, output=args.output)
+        finally:
+            bridge.close()
+        print(json.dumps({k: report[k] for k in ('positions', 'fixed', 'governed', 'independentCheck')}, indent=2, default=str))
+        return 0
     if args.search_probe:
         report = expansion_search_probe(seed=args.seed, samples=args.samples, candidate_limit=args.candidate_limit)
         args.output.parent.mkdir(parents=True, exist_ok=True)

@@ -44,7 +44,7 @@ export function newGameDialog(app: App): void {
   openDialog<boolean>({
     title: "New game", eyebrow: "Chronos", size: "narrow",
     body: h("div", { css: { display: "grid", gap: "1rem" } }, modes, help, sideField, levelField,
-      labelled("Board", sizeSelect, { hint: "Six Scouts, two Wardens and one Strategos per side on every board size." }),
+      labelled("Board", sizeSelect, { hint: "Nine pieces per side on every board size. You choose your army (2 to 7 Scouts, the rest Wardens, one Strategos) when you deploy." }),
       labelled("Maximum execution slots", slots, { hint: "Shared by both players and fixed for the match. Each piece moves at most once per turn." }),
       labelled("Tactical delays", delays, { hint: "Optional: one empty execution slot before a later movement. A delay uses a slot and never replaces mandatory movements." })),
     actions: [{
@@ -85,6 +85,7 @@ export function gameOverDialog(app: App): void {
   const headline = o.kind === "draw" ? "It's a draw" : you === null ? `${SIDE_NAME[o.winner as Side]} wins` : o.winner === you ? "You win" : "You lose";
   const learning = app.decisions.filter((d) => d.kind === "learning").pop();
   const trained = learning?.learning?.head?.updated;
+  const swappable = m.mode !== "slai-slai";                       // there is a seat to swap: yours, or the one the SLAI player watches from
   openDialog<boolean>({
     title: headline, eyebrow: "Game over", size: "narrow", noCancel: true, cancelLabel: "Close",
     body: h("div", { css: { display: "grid", gap: ".7rem" } },
@@ -97,7 +98,9 @@ export function gameOverDialog(app: App): void {
         learning ? h("b", { text: trained ? "Its policy was updated from this game." : "This game is recorded; the policy waits for more games before it updates." }) : null)),
     actions: [
       { label: "Review", run: () => { app.setReview(Math.max(0, app.history.length - 1)); return true; } },
-      { label: "New game", kind: "primary", run: () => { window.setTimeout(() => newGameDialog(app), 0); return true; } },
+      { label: "New game", run: () => { window.setTimeout(() => newGameDialog(app), 0); return true; } },
+      ...(swappable ? [{ label: "Play again, swap sides", run: () => { void app.playAgain(true); return true; } }] : []),
+      { label: "Play again", kind: "primary" as const, run: () => { void app.playAgain(false); return true; } },
     ],
   });
 }

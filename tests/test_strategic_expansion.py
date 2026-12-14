@@ -134,7 +134,7 @@ class Timing(unittest.TestCase):
                 rules.moves_per_turn = 6
             old = match(rules).to_json()
             old["rulesVersion"] = "chronos.rules.v2"
-            for key in ("deployments", "initialPosition", "formations", "migratedFrom"):
+            for key in ("deployments", "initialPosition", "formations", "migratedFrom", "armies", "armyChoices"):
                 old.pop(key, None)
             old["rules"].pop("delays")
             old["rules"].pop("maxDelays")
@@ -254,7 +254,7 @@ class Timing(unittest.TestCase):
             self.assertEqual(len(plans), R.plan_complexity(state, 0)["legalPlans"])
             for plan in plans:
                 R.validate_plan(state, 0, plan)
-        self.assertEqual(R.plan_complexity(state, 0)["customPhysicalFormationsPerSide"], 252)
+        self.assertEqual(R.plan_complexity(state, 0)["customPhysicalFormationsByScouts"][R.CLASSIC_SCOUTS], 252)
 
     def test_generated_legal_timelines_are_deterministic_across_all_variants(self):
         rng = random.Random(20261207)
@@ -293,8 +293,9 @@ class Integration(unittest.TestCase):
                     self.assertEqual(view["phase"], DEPLOYMENT)
                     self.assertTrue(all(p["tile"] < 0 for p in view["board"]["pieces"] if p["side"] == 1))
                     catalog = call("GET", f"/api/matches/{mid}/formations")
-                    self.assertEqual(len(catalog["predefined"]), 5)
-                    pieces = catalog["predefined"][2]["pieces"]
+                    self.assertEqual(sorted(catalog["predefined"], key=int), [str(n) for n in R.ARMY_SCOUTS])
+                    self.assertTrue(all(len(options) == 5 for options in catalog["predefined"].values()))
+                    pieces = catalog["predefined"][str(R.CLASSIC_SCOUTS)][2]["pieces"]
                     call("PUT", f"/api/matches/{mid}/formations", {"pieces": pieces, "name": "My defence"})
                     with self.assertRaises(AppError):
                         call("POST", f"/api/matches/{mid}/deployment", {"formation": "classic"})
@@ -323,12 +324,13 @@ class Integration(unittest.TestCase):
             try:
                 for size, limit, delays in itertools.product(R.SIZES, R.MATCH_MOVE_LIMITS, (False, True)):
                     rules = R.Rules(size=size, moves_per_turn=limit, tactical_delays=delays)
-                    key = brain.select_formation(rules, 0, seed=14)
-                    self.assertEqual(key, brain.select_formation(rules, 0, seed=14))
+                    scouts, key = brain.select_deployment(rules, 0, seed=14)
+                    self.assertEqual((scouts, key), brain.select_deployment(rules, 0, seed=14))
                     self.assertIn(key, R.FORMATION_NAMES[:-1])
+                    self.assertIn(scouts, R.ARMY_SCOUTS)
                     m = match(rules)
                     m.begin_deployment()
-                    m.submit_formation(0, R.formation_tiles(rules, 0, key))
+                    m.submit_formation(0, R.formation_tiles(rules, 0, key, scouts), scouts)
                     m.submit_formation(1, R.formation_tiles(rules, 1, "distributed_defence"))
                     model = OpponentModel(opponent_key(m, 0))
                     sit = situation(m.state, 0)

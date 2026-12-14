@@ -13,7 +13,9 @@ from typing import Any
 from ..tools.database import Database, Migration
 from . import rules as R
 from .match import Match
-from .rules import RULES_VERSION
+from .rules import MIGRATABLE_VERSIONS, RULES_VERSION
+
+FORMATION_SCHEMA = "chronos.formation.v2"            # v1 (Classic army only) is still read
 
 MIGRATIONS = (
     Migration(1, "games and opponent models", (
@@ -86,8 +88,9 @@ class Store:
 
     def latest_unfinished(self, skip: tuple[str, ...] = ()) -> str | None:
         marks = ",".join("?" for _ in skip)
-        row = self.db.row("SELECT id FROM matches WHERE phase != 'over' AND CASE WHEN json_valid(doc) THEN json_extract(doc, '$.rulesVersion') END IN (?, ?)"
-                          + (f" AND id NOT IN ({marks})" if skip else "") + " ORDER BY updated DESC LIMIT 1", (RULES_VERSION, "chronos.rules.v2", *skip))
+        versions = ",".join("?" for _ in (RULES_VERSION, *MIGRATABLE_VERSIONS))
+        row = self.db.row(f"SELECT id FROM matches WHERE phase != 'over' AND CASE WHEN json_valid(doc) THEN json_extract(doc, '$.rulesVersion') END IN ({versions})"
+                          + (f" AND id NOT IN ({marks})" if skip else "") + " ORDER BY updated DESC LIMIT 1", (RULES_VERSION, *MIGRATABLE_VERSIONS, *skip))
         return None if row is None else str(row["id"])
 
     def scoreboard(self) -> dict[str, Any]:
@@ -150,16 +153,18 @@ class Store:
     def reset_models(self) -> None:
         self.db.execute("DELETE FROM opponents")
 
-    def save_formation(self, name: str, rules: R.Rules, side: int, tiles: list[int], *, previous: str | None = None) -> None:
+    def save_formation(self, name: str, rules: R.Rules, side: int, tiles: list[int], *, scouts: int = R.CLASSIC_SCOUTS, previous: str | None = None) -> None:
+        """A saved formation is an army and where its nine pieces stand, in a form that does not depend on the board size or the side."""
         if not isinstance(name, str) or not name.strip() or len(name.strip()) > 80:
             raise R.RuleError("formation_name", "Name the formation using 1 to 80 characters.")
         if previous is not None and (not isinstance(previous, str) or not previous.strip() or len(previous) > 80):
             raise R.RuleError("formation_name", "The previous formation name must be valid text.")
         clean = R.validate_formation(rules, side, tiles)
+        scouts = R.validate_scouts(scouts)
         zone = R.deployment_zone(rules, side)
         # Normalize orientation and board offset; one portable representation for all board sizes.
         slots = [zone.index(t) if side == 0 else 8 - zone.index(t) for t in clean]
-        doc = {"schema": "chronos.formation.v1", "slots": slots}
+        doc = {"schema": FORMATION_SCHEMA, "scouts": scouts, "slots": slots}
         with self.db.transaction():
             if previous is not None and previous != name.strip():
                 if self.db.row("SELECT name FROM formations WHERE name = ?", (name.strip(),)):
@@ -176,11 +181,12 @@ class Store:
             try:
                 doc = json.loads(row["doc"])
                 slots = doc["slots"]
-                if doc.get("schema") != "chronos.formation.v1" or len(slots) != 9 or any(type(c) is not int for c in slots) or set(slots) != set(range(9)):
+                scouts = doc.get("scouts", R.CLASSIC_SCOUTS) if doc.get("schema") == FORMATION_SCHEMA else R.CLASSIC_SCOUTS      # v1 predates armies: it is a Classic arrangement
+                if doc.get("schema") not in (FORMATION_SCHEMA, "chronos.formation.v1") or len(slots) != 9 or any(type(c) is not int for c in slots) or set(slots) != set(range(9)):
                     raise ValueError("invalid portable positions")
                 tiles = [zone[c if side == 0 else 8 - c] for c in slots]
-                out.append({"name": row["name"], "pieces": R.formation_view(rules, side, tiles)})
-            except (ValueError, KeyError, TypeError) as exc:
+                out.append({"name": row["name"], "scouts": R.validate_scouts(scouts), "pieces": R.formation_view(rules, side, tiles)})
+            except (ValueError, KeyError, TypeError, R.RuleError) as exc:
                 raise R.RuleError("formation_store", f"Saved formation {row['name']!r} is corrupt: {exc}") from exc
         return out
 

@@ -20,7 +20,15 @@ from .rules import Move, State
 DECAY = 0.93                   # weight of a turn one turn later
 PRIOR = 0.5                    # pseudo-count per style before anything is seen
 CONFIDENCE_HALF = 8.0          # turns observed at which the model is trusted half-way
-MODEL_SCHEMA = "chronos.opponent.v3"
+MODEL_SCHEMA = "chronos.opponent.v4"
+# Adaptation. The opponent can change what it does (a person trying something new, a game that turned). A CUSUM on how much *more surprised* the model is than it
+# expected to be declares a change, and then the old evidence is mostly let go. Calibration. The counts-based forecast is over- or under-confident in a way that
+# depends on the opponent; one exponent fitted online on the model's own forecasts (``beta``: above 1 sharpens, below 1 flattens) corrects it.
+CUSUM_SLACK = 0.5              # nats of surprise beyond expectation that are ignored at each observation
+CUSUM_ALARM = 4.0              # accumulated excess surprise that declares a change
+FORGET = 0.35                  # share of the evidence kept when a change is declared
+BETA_RANGE = (0.35, 1.6)
+BETA_STEP = 0.04
 MAX_OPENINGS = 64
 MAX_OPENING_COUNT = 20
 MAX_TILES = max(R.SIZES) ** 2
@@ -61,6 +69,8 @@ def validate_model(data: dict[str, Any]) -> dict[str, Any]:
                            "strategos_rate": _number(data, "strategos_rate", 0.0, 1.0, 0.1), "onto_enemy_rate": _number(data, "onto_enemy_rate", 0.0, 1.0, 0.1),
                            "centre_rate": _number(data, "centre_rate", 0.0, 1.0, 0.0), "pred_hits": _count(data, "pred_hits"), "pred_total": _count(data, "pred_total"),
                            "brier": _number(data, "brier", 0.0, 2.0, 1.0 - 1.0 / len(STYLES)),
+                           "brier_raw": _number(data, "brier_raw", 0.0, 2.0, 1.0 - 1.0 / len(STYLES)), "beta": _number(data, "beta", BETA_RANGE[0], BETA_RANGE[1], 1.0),
+                           "shift_stat": _number(data, "shift_stat", 0.0, 1e3, 0.0), "shifts": _count(data, "shifts"),
                            "delay_rate": _number(data, "delay_rate", 0.0, 1.0, 0.1)}
     formation_counts = data.get("formation_counts", {})
     if not isinstance(formation_counts, dict) or set(formation_counts) - set(R.FORMATION_NAMES):
@@ -71,6 +81,22 @@ def validate_model(data: dict[str, Any]) -> dict[str, Any]:
             or any(type(v) not in (int, float) or not math.isfinite(v) or v < 0 for row in orders for v in row)):
         raise InvalidModel("invalid temporal order preferences")
     out["order_counts"] = orders
+    armies = data.get("army_counts", {})
+    names = [str(n) for n in R.ARMY_SCOUTS]
+    if not isinstance(armies, dict) or set(armies) - set(names):
+        raise InvalidModel("invalid army preferences")
+    out["army_counts"] = {n: _number(armies, n, 0.0, 1e9, 0.0) for n in names}
+    arms = {f"{n}:{f}" for n in names for f in R.FORMATION_NAMES[:-1]}
+    stats = data.get("deployment_stats", {})
+    if not isinstance(stats, dict) or set(stats) - arms:
+        raise InvalidModel("invalid deployment record")
+    clean_stats: dict[str, list[float]] = {}
+    for arm, row in stats.items():
+        if (not isinstance(row, list) or len(row) != 2 or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in row)
+                or not 0 <= row[1] <= row[0] or row[0] != int(row[0])):
+            raise InvalidModel("a deployment record is impossible (results exceed games)")
+        clean_stats[arm] = [float(row[0]), float(row[1])]
+    out["deployment_stats"] = clean_stats
     if out["pred_hits"] > out["pred_total"]:
         raise InvalidModel("more forecast hits than forecasts")
     openings = data.get("openings", {})
@@ -117,12 +143,16 @@ class OpponentModel:
         self.centre_rate = 0.0
         self.delay_rate = 0.1
         self.formation_counts = {key: 0.0 for key in R.FORMATION_NAMES}
+        self.army_counts = {str(n): 0.0 for n in R.ARMY_SCOUTS}                # the opponent's own choices of army: Scouts -> times seen at the start of a game
+        self.deployment_stats: dict[str, list[float]] = {}                      # *our* results against this opponent: "scouts:formation" -> [games, score] (win 1, draw .5)
         self.order_counts = [[0.0] * 4 for _ in range(9)]
+        self.brier_raw = 1.0 - 1.0 / len(STYLES)                                # the forecast's Brier score before calibration, for comparison with ``brier``
+        self.beta, self.shift_stat, self.shifts = 1.0, 0.0, 0
         if data and data.get("schema") == MODEL_SCHEMA and data.get("rules") == R.RULES_VERSION:
             ok = validate_model(data)                                      # raises InvalidModel: the caller quarantines the record and starts a fresh model
             self.counts.update(ok["counts"])
             for key in ("turns", "games", "moves_mean", "strategos_rate", "onto_enemy_rate", "pred_hits", "pred_total", "brier", "centre_rate",
-                        "delay_rate", "formation_counts", "order_counts"):
+                        "delay_rate", "formation_counts", "order_counts", "army_counts", "deployment_stats", "brier_raw", "beta", "shift_stat", "shifts"):
                 setattr(self, key, ok[key])
             self.openings = dict(list(ok["openings"].items())[-MAX_OPENINGS:])
 
@@ -130,16 +160,21 @@ class OpponentModel:
     def observe(self, state_before: State, side: int, plan: list[Move]) -> str:
         """Read the plan ``side`` just played (from the position it was made in) and update the model; returns the style it was read as."""
         style = classify_plan(state_before, side, plan)
-        forecast = self.distribution()
+        raw, forecast = self._raw(), self.distribution()
+        shifted = False
         if self.turns >= 1.0:                                       # score the model's own forecast before it learns from the answer
             self.pred_total += 1
             self.pred_hits += 1 if self.top_style() == style else 0
-            score = sum((forecast[s] - float(s == style)) ** 2 for s in STYLES)
-            self.brier += 0.2 * (score - self.brier)
-        # Surprising observations reduce stale evidence faster; varied opponents retain low confidence.
-        decay = 0.65 if self.turns >= 4 and forecast[style] < 0.08 else DECAY
-        for s in self.counts:
-            self.counts[s] *= decay
+            self.brier += 0.2 * (sum((forecast[s] - float(s == style)) ** 2 for s in STYLES) - self.brier)
+            self.brier_raw += 0.2 * (sum((raw[s] - float(s == style)) ** 2 for s in STYLES) - self.brier_raw)
+            self._calibrate(raw, style)
+            surprise = -math.log(max(forecast[style], 1e-6))
+            expected = -sum(p * math.log(max(p, 1e-12)) for p in forecast.values())
+            self.shift_stat = max(0.0, self.shift_stat + surprise - expected - CUSUM_SLACK)
+            if self.shift_stat >= CUSUM_ALARM:
+                shifted, self.shift_stat, self.shifts = True, 0.0, self.shifts + 1
+        for s in self.counts:                                       # evidence ages; after a detected change most of it is let go
+            self.counts[s] *= FORGET if shifted else DECAY
         self.counts[style] += 1.0
         self.turns = self.turns * 0.995 + 1.0
         st = plan_stats(state_before, side, plan)
@@ -149,9 +184,10 @@ class OpponentModel:
         for slot, move in enumerate(plan):
             for kind in range(4):
                 self.order_counts[slot][kind] *= DECAY
-            self.order_counts[slot][3 if R.is_delay(move) else R.kind_of(move[0])] += 1.0
+            self.order_counts[slot][3 if R.is_delay(move) else state_before.kinds[move[0]]] += 1.0
         if state_before.turn == 1:
             self.formation_counts[state_before.formations[side]] += 1.0
+            self.army_counts[str(state_before.armies[side])] += 1.0
         self.strategos_rate += a * (min(1.0, st["strategos"]) - self.strategos_rate)
         self.onto_enemy_rate += a * (min(1.0, st["onto_enemy"]) - self.onto_enemy_rate)
         centre = state_before.rules.mid * state_before.rules.size + state_before.rules.mid
@@ -173,6 +209,16 @@ class OpponentModel:
         for s in self.counts:                                       # keep the lessons, soften them: the next game is a fresh start with a prejudice
             self.counts[s] *= 0.6
         self.turns *= 0.6
+        self.shift_stat = 0.0
+
+    def record_result(self, scouts: int, formation: str, score: float) -> None:
+        """Our own result (1 win, 0.5 draw, 0 loss) with a deployment against this opponent: what ``SlaiBrain.select_deployment`` learns from."""
+        arm = f"{R.validate_scouts(scouts)}:{formation}"
+        if formation not in R.FORMATION_NAMES[:-1] or not 0.0 <= score <= 1.0:
+            raise ValueError("a deployment result is a predefined formation and a score in [0, 1]")
+        row = self.deployment_stats.setdefault(arm, [0.0, 0.0])
+        row[0] += 1.0
+        row[1] += score
 
     # ---- reading
     def confidence(self) -> float:
@@ -181,9 +227,26 @@ class OpponentModel:
         skill = max(0.0, min(1.0, 1.0 - self.brier / uniform))
         return support / (support + CONFIDENCE_HALF) * skill
 
-    def distribution(self) -> dict[str, float]:
+    def _raw(self) -> dict[str, float]:
         total = sum(self.counts.values()) + PRIOR * len(STYLES)
         return {s: (self.counts[s] + PRIOR) / total for s in STYLES}
+
+    def distribution(self) -> dict[str, float]:
+        """The forecast of the opponent's next style, calibrated by ``beta`` (see the module constants)."""
+        raw = self._raw()
+        if self.beta == 1.0:
+            return raw
+        powered = {s: p ** self.beta for s, p in raw.items()}
+        total = sum(powered.values())
+        return {s: v / total for s, v in powered.items()}
+
+    def _calibrate(self, raw: dict[str, float], style: str) -> None:
+        """One stochastic-gradient step on the log loss of the calibrated forecast with respect to ``beta``."""
+        logs = {s: math.log(p) for s, p in raw.items()}
+        weights = {s: math.exp(self.beta * v) for s, v in logs.items()}
+        total = sum(weights.values())
+        gradient = -logs[style] + sum(weights[s] / total * logs[s] for s in STYLES)
+        self.beta = min(BETA_RANGE[1], max(BETA_RANGE[0], self.beta - BETA_STEP * gradient))
 
     def entropy(self) -> float:
         d = self.distribution().values()
@@ -192,7 +255,8 @@ class OpponentModel:
     def features(self) -> dict[str, float]:
         d = self.distribution()
         return {"aggression": d["hunt"] + d["trade"] + d["contest"], "core_pref": d["core_rush"] + d["core_hold"], "defence": d["guard"],
-                "strategos_activity": self.strategos_rate, "confidence": self.confidence(), "predictability": 1.0 - self.entropy(), "delay_rate": self.delay_rate}
+                "strategos_activity": self.strategos_rate, "confidence": self.confidence(), "predictability": 1.0 - self.entropy(), "delay_rate": self.delay_rate,
+                "change_pressure": min(1.0, self.shift_stat / CUSUM_ALARM), "calibration": max(-1.0, min(1.0, (self.beta - 1.0) / 0.6))}
 
     def top_style(self) -> str:
         d = self.distribution()
@@ -222,7 +286,7 @@ class OpponentModel:
             remaining, ordered = plan[:], []
             while remaining:
                 available = [mv for mv in remaining if not any(state.pos[other[0]] == mv[1] for other in remaining if other != mv)] or remaining
-                weights = [0.5 + self.order_counts[len(ordered)][R.kind_of(mv[0])] for mv in available]
+                weights = [0.5 + self.order_counts[len(ordered)][state.kinds[mv[0]]] for mv in available]
                 move = rng.choices(available, weights)[0]
                 remaining.remove(move)
                 ordered.append(move)
@@ -239,7 +303,8 @@ class OpponentModel:
 
     def to_json(self) -> dict[str, Any]:
         return {"schema": MODEL_SCHEMA, "rules": R.RULES_VERSION, "brier": self.brier, "openings": self.openings, "centre_rate": self.centre_rate,
-                "delay_rate": self.delay_rate, "formation_counts": self.formation_counts, "order_counts": self.order_counts,
+                "delay_rate": self.delay_rate, "formation_counts": self.formation_counts, "order_counts": self.order_counts, "army_counts": self.army_counts,
+                "deployment_stats": self.deployment_stats, "brier_raw": self.brier_raw, "beta": self.beta, "shift_stat": self.shift_stat, "shifts": self.shifts,
                 "counts": {k: round(v, 4) for k, v in self.counts.items()}, "turns": round(self.turns, 3), "games": self.games, "moves_mean": round(self.moves_mean, 3),
                 "strategos_rate": round(self.strategos_rate, 4), "onto_enemy_rate": round(self.onto_enemy_rate, 4), "pred_hits": self.pred_hits,
                 "pred_total": self.pred_total}
@@ -249,7 +314,8 @@ class OpponentModel:
                 "distribution": {k: round(v, 3) for k, v in self.distribution().items()}, "likelyStyle": self.top_style(), "movesMean": round(self.moves_mean, 2),
                 "strategosRate": round(self.strategos_rate, 3), "forecastHits": self.pred_hits, "forecastTotal": self.pred_total,
                 "forecastBrier": round(self.brier, 4), "centreRate": round(self.centre_rate, 3), "openingPositions": len(self.openings),
-                "delayRate": round(self.delay_rate, 3), "formationCounts": dict(self.formation_counts),
+                "delayRate": round(self.delay_rate, 3), "formationCounts": dict(self.formation_counts), "armyCounts": dict(self.army_counts),
+                "calibration": {"beta": round(self.beta, 3), "brierRaw": round(self.brier_raw, 4), "brier": round(self.brier, 4)}, "shifts": self.shifts,
                 "features": {k: round(v, 3) for k, v in self.features().items()}}
 
     @staticmethod

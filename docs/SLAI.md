@@ -58,7 +58,7 @@ the path of a decision.
 Learning is SLAI's own service, not a copy: a residual-softmax policy trained by REINFORCE, a transition store and hashed atomic checkpoints. Chronos owns only what is
 specific to the game (`learner.py`):
 
-* **What the policy sees.** 43 features of the public position and of the opponent model (`FEATURES`). The opponent's *plan* is never a feature.
+* **What the policy sees.** 47 features of the public position and of the opponent model (`FEATURES`). The opponent's *plan* is never a feature.
 * **What it chooses.** One style of play, restricted by an action mask (the HTN-feasible styles).
 * **Reward.** The result (+1 win, −1 loss, 0 draw) plus a small *potential-based* shaping term from the side's own position (so shaping cannot change which policy is best).
 * **Identity.** A fingerprint of the feature and style definitions is part of the checkpoint. Weights are never loaded under a schema that means something else.
@@ -113,15 +113,15 @@ shown as working. `python -m applications.chronos --check` lists the same facts 
 
 ## Not verified in this build
 
-* SLAI's **Planning** and **Evaluation** agents import PyTorch. The machine this was developed on does not have it, so the planning stage and the forecast were tested
-  only against stand-ins with the same interface (`tests/support.py`: `FakePlanner`, `FakeRisk`). Everything that loads without PyTorch (the external learner, the
+* SLAI's **Planning** agent imports PyTorch. The machine this was developed on does not have it, so the planning stage was tested only against a stand-in with the same
+  interface (`tests/support.py`: `FakePlanner`, `FakeRisk`). The Prediction and Evaluation agents load without it and were run for real (see below). Everything that loads without PyTorch (the external learner, the
   governed knowledge repository, the Collaborative and Observability agents, the HTTP server and the web client) was run for real. On your machine `--check` and the
   SLAI panel say which stages are real.
 * The Windows desktop run (launching from the folder with SLAI's own virtual environment, and a Tauri window if you add one) was not exercised here.
 
 ## Formations, budgets and temporal actions
 
-The seven style actions are unchanged. The conditioned 43-feature schema includes the movement budget, delay eligibility, observed delay rate and both revealed formations. `chronos.learning.v3` fingerprints bind the feature/action and formation definitions; old models are kept separate. Opponent-model keys and evaluation caches bind the complete rule configuration. Batch experiment identities include movement limits, delays, formations and custom slots.
+The seven style actions are unchanged. The conditioned schema (43 features in 3.1; **47 from 3.2**, which adds both sides' Warden share, the opponent's change pressure and its calibration) includes the movement budget, delay eligibility, observed delay rate and both revealed formations. `chronos.learning.v4` fingerprints bind the feature/action and formation definitions; old models are kept separate. Opponent-model keys and evaluation caches bind the complete rule configuration. Batch experiment identities include movement limits, delays, formations and custom slots.
 
 Blind formation selection receives no private match commitment. Search considers validated temporal candidates, including interceptions made possible when a crossed tile is vacated in an earlier slot. Delay candidates must improve their movement-only parent to remain eligible. The opponent model observes only revealed plans and learns delay and slot-kind frequencies.
 
@@ -134,3 +134,36 @@ python -m applications.chronos.training --data-dir chronos-experiments --mode tr
 ```
 
 `--memory-policy` is an explicit in-memory mechanics experiment: it does not establish durable checkpoint restoration or held-out learned-policy improvement. For durable training, omit it and verify SLAI's checkpoint readiness first.
+
+## Armies and deployment learning
+
+The SLAI player starts a game by choosing an army (2–7 Scouts) and a predefined formation, blind (`SlaiBrain.select_deployment`). Its evidence is of two kinds, combined over 30 arms:
+
+* a *prior* from a one-turn heuristic matrix against the opponent's likely deployments (its formations and armies seen so far, Classic when nothing was seen), discounted by 0.03 per Scout away from Classic; and
+* *results*: the mean result of its own games with each arm against this kind of opponent and rule configuration (`OpponentModel.record_result`, written when a game finishes and only while the models learn), blended with the prior (which counts as four games), plus an upper-confidence bonus. A softmax makes the pick unpredictable.
+
+**What the scripted army screen shows (and does not).** `python -m applications.chronos.benchmarks --armies --trials 24 --sizes 9 --output …` plays every ordered pair of armies with scripted policies, both seats, 1,728 games ([`docs/army-screen.json`](army-screen.json)). Against the other armies, the share of points taken rises steadily with the number of Scouts: 0.39 (2 Scouts), 0.50, 0.60, 0.81, 0.87 (Classic), 0.92 (7 Scouts), with seed-clustered 95 % intervals that exclude each other at the ends. The scripted games end in about five turns, by core points: Scouts reach the core sooner and Wardens cost tempo, which outweighs their higher value. Consequences, stated plainly:
+
+* the compositions are **not balanced** for these players, and 7 Scouts cannot be told apart from Classic here (the intervals overlap); the rule (at least 2 Scouts, 1 Warden, 1 Strategos) was set by the product and is unchanged;
+* this says nothing certain about strong or human play, or about SLAI's search, which values material differently; the screen is a warning, not a measurement of the game;
+* the one-turn prior is almost flat across armies (mean 0.49–0.50 on 9 × 9 and 0.49–0.53 on 13 × 13, a little higher for Warden-heavy armies), so it tells the player next to nothing about armies and leans slightly the wrong way against this screen. It is discounted away from Classic, and results must decide; with few games the player will mostly stay near Classic, and may still try a weak army while it explores. Nothing here shows that the learned choice beats always playing Classic; that needs many games against a fixed opponent and has not been run.
+
+## Learning, predicting, adapting, control and evaluation
+
+| Loop | What it is | Real agent? | What it is evidence of |
+| --- | --- | --- | --- |
+| Learning | Learner schema v4: 47 features (army shares, change pressure, calibration), deployment bandit | external learner (SLAI) | the mechanism works and is restored; not that it plays better |
+| Predicting | Shadow forecast of the points margin, 2 turns ahead, reconciled each turn | Prediction Agent when loaded, else a persistence baseline, and it says which | its error against "nothing changes" |
+| Adapting | CUSUM change detector on the opponent's style surprisal; online calibration exponent (`beta`) | native (a second detector would be redundant) | detection delay and false alarms on synthetic opponents (tests) |
+| Control | `BudgetGovernor`: integral controller on search effort, floor 25 %, anti-windup, cut on truncation, warm start across games | native | fewer cut-short searches at lower effort |
+| Evaluation | `independent_comparison` on raw cases, profiles `forecast` and `control` | Evaluation Agent when loaded; otherwise *not checked* | the agent recomputes what it is given; it cannot tell whether the cases are honest |
+
+**Predicting, honestly.** Games are at most `max_turns` long, so the series are short. In a direct probe the agent chose its naive model and withheld intervals for 8, 14 and 40-point series (about 3–5 ms per forecast): the forecast is then the baseline, the skill is zero, and the interval-coverage gate of the `forecast` profile cannot be met. The panel shows the counts of issued, limited and abstained forecasts and the models chosen. A forecast of a quantity the next plans decide would be circular if it steered those plans, so it does not: the stage is advisory, as the agent's own documentation prescribes. The Prediction Agent's drift detection is not used: in its own report it noticed a level jump in 2 of 20 streams, whereas the CUSUM here is built for the one thing needed (a change in what the opponent does). `ControlAgent` is **not** wired: it regulates linear state-space plants with registered matrices, and Chronos has none; calling it would be decoration.
+
+**Control, with the measurement.** `python -m applications.chronos.benchmarks --governor --trials 16 --sizes 13 --samples 28 --per-style 5 --think-ms 60` ([`docs/governor-study.json`](governor-study.json)) searches 167 identical positions twice, with the full configured effort and with the governor, under a time box tight enough to bite. Fixed: 106 of 167 searches cut short, mean 52 ms. Governed: 4 cut short, mean 33 ms, mean 14 of the 28 configured samples. The Evaluation Agent's `control` profile recomputed the comparison from the raw cases: error ratio 0.26 (95 % interval 0.23–0.29, well inside the gate) but **`does_not_meet_gates`**, because the profile allows no violation and four searches were still cut short (the cold start and the first expensive positions). Two things this does not show: that the governed decisions are as good (they look at half the plans), and that it matters at the default time box on a fast machine, where the fixed search is rarely cut short. Timings are of one machine at one moment.
+
+**Adapting.** `OpponentModel` v4 keeps `shifts`, a CUSUM statistic, and a calibration exponent fitted online (the stored Brier score is a moving average; on stationary synthetic opponents the calibrated forecast is on average no worse than the raw one, and sharper for a steady opponent). After a detected change 35 % of the old evidence is kept. A person who changes style slowly is not detected; a stationary mixed opponent produces few false alarms in the tests, but the thresholds were chosen on synthetic data, not on people.
+
+**Seeded play.** With `app.seed` set the governor is off (repeatable play); the time-limited search is otherwise already timing-dependent. The deployment pick is seeded either way.
+
+**Not verified.** The browser client was type-checked and its logic unit-tested, but this build was not driven in a real browser (the end-to-end workflow in `docs/STRATEGIC_EXPANSION.md` is unchanged and was not rerun); nothing was run on Windows; the Planning Agent's real decomposition needs PyTorch and was not exercised; the deployment bandit has been tested for mechanism, not for strength.

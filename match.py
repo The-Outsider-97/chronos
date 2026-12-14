@@ -59,6 +59,7 @@ class Match:
     rules_version: str = R.RULES_VERSION
     npc_stream: str = STREAM                                           # how the computer seats' randomness is derived (see ``seeds``); older saves say ``LEGACY_STREAM``
     deployments: list[list[int] | None] = field(default_factory=lambda: [None, None])
+    army_choices: list[int | None] = field(default_factory=lambda: [None, None])           # Scouts per side, committed together with the formation (never in a view before the reveal)
     initial_pos: list[int] | None = None
     migrated_from: str | None = None
 
@@ -69,18 +70,20 @@ class Match:
     def begin_deployment(self) -> None:
         if self.turn != 1 or self.history or self.phase != PLANNING or any(self.plans) or any(d is not None for d in self.deployments) or self.migrated_from:
             raise R.RuleError("phase", "Deployment is only available before the match starts.")
-        self.phase, self.deployments, self.initial_pos = DEPLOYMENT, [None, None], None
+        self.phase, self.deployments, self.army_choices, self.initial_pos = DEPLOYMENT, [None, None], [None, None], None
 
-    def submit_formation(self, side: int, tiles: Sequence[int]) -> None:
+    def submit_formation(self, side: int, tiles: Sequence[int], scouts: int = R.CLASSIC_SCOUTS) -> None:
+        """Commit a side's army (``scouts`` Scouts, the rest Wardens) and where its nine pieces stand. Both are secret until both sides have committed."""
         if self.phase != DEPLOYMENT:
             raise R.RuleError("phase", "Deployment is already finalized.")
         clean = R.validate_formation(self.rules, side, tiles)
+        scouts = R.validate_scouts(scouts)
         if self.deployments[side] is not None:
             raise R.RuleError("deployment_locked", "Your formation is already committed.")
-        self.deployments[side] = clean
+        self.deployments[side], self.army_choices[side] = clean, scouts
         if all(d is not None for d in self.deployments):
             # Revalidate both at the reveal boundary. No AI or view ever reads the private list.
-            self.state = State.initial(self.rules, self.deployments)  # type: ignore[arg-type]
+            self.state = State.initial(self.rules, self.deployments, self.army_choices)  # type: ignore[arg-type]
             self.initial_pos, self.phase = list(self.state.pos), PLANNING
 
     # ------------------------------------------------------------------------------------------------------------------ seats
@@ -121,7 +124,7 @@ class Match:
             raise R.RuleError("not_ready", "Both sides must plan before the turn is resolved.")
         plans = [list(self.plans[0] or []), list(self.plans[1] or [])]
         record: dict[str, Any] = {"turn": self.state.turn, "suddenDeath": self.state.sudden_death, "strategoiGoneBefore": self.state.strategoi_gone, "before": list(self.state.pos),
-                                  "formations": list(self.state.formations), "rulesFingerprint": self.rules.fingerprint(), "actionSchema": R.ACTION_SCHEMA,
+                                  "formations": list(self.state.formations), "armies": list(self.state.armies), "rulesFingerprint": self.rules.fingerprint(), "actionSchema": R.ACTION_SCHEMA,
                                   "scoringPotentialBefore": list(R.scoring_potential(self.state)), "alternativeVictoryBefore": R.alternative_victory_active(self.state),
                                   "plans": [R.plan_view(self.rules.size, p) for p in plans], "slots": [], "choices": None, "outcome": None,
                                   "after": None, "points": None}
@@ -221,14 +224,18 @@ class Match:
         """What a client may see. Plans in progress are never included: a side's plan becomes public only inside the record of the resolved turn."""
         board = self.board()
         if self.phase == DEPLOYMENT:
-            board["pieces"] = [dict(p, tile=(self.deployments[viewer] or R.formation_tiles(self.rules, viewer))[R.piece_from_id(p["id"]) % 9]
-                                    if viewer is not None and p["side"] == viewer else -1) for p in board["pieces"]]
+            # Only the viewer's own pieces are placed (and typed by the army they committed, Classic until they do); the other side stays off the board and Classic.
+            own = None if viewer is None else self.deployments[viewer] or R.formation_tiles(self.rules, viewer)
+            kinds = R.army_kinds(R.CLASSIC_SCOUTS if viewer is None or self.army_choices[viewer] is None else self.army_choices[viewer])  # type: ignore[arg-type]
+            board["pieces"] = [dict(p, tile=own[R.piece_from_id(p["id"]) % 9], kind=R.KIND_NAMES[kinds[R.piece_from_id(p["id"]) % 9]])
+                               if own is not None and p["side"] == viewer else dict(p, tile=-1) for p in board["pieces"]]
         return {"id": self.id, "mode": self.mode, "modeLabel": MODE_LABELS[self.mode], "seats": self.seats, "seed": self.seed if self.over else None, "phase": self.phase,
                 "rules": {"size": self.rules.size, "movesPerTurn": self.rules.moves_per_turn, "winPoints": self.rules.win_points, "maxTurns": self.rules.max_turns,
                           "version": self.rules_version, "tacticalDelays": self.rules.tactical_delays, "maxDelays": self.rules.max_delays,
                           "fingerprint": self.rules.fingerprint(), "actionSchema": R.ACTION_SCHEMA},
                 "deployment": {"confirmed": [d is not None for d in self.deployments],
-                               "formations": None if self.phase == DEPLOYMENT else list(self.state.formations)},
+                               "formations": None if self.phase == DEPLOYMENT else list(self.state.formations),
+                               "armies": None if self.phase == DEPLOYMENT else list(self.state.armies)},
                 "initialPosition": None if self.phase == DEPLOYMENT else self.initial_pos,
                 "board": board, "planned": [p is not None for p in self.plans], "needsChoice": [self.needs_choice(0), self.needs_choice(1)],
                 "required": [self.required(0), self.required(1)], "outcome": self.outcome.view() if self.outcome else None,
@@ -244,7 +251,8 @@ class Match:
     def to_json(self) -> dict[str, Any]:
         return {"id": self.id, "mode": self.mode, "rulesVersion": self.rules_version, "npcStream": self.npc_stream, "rules": {"size": self.rules.size, "moves": self.rules.moves_per_turn, "win": self.rules.win_points,
                                                              "max": self.rules.max_turns, "delays": self.rules.tactical_delays, "maxDelays": self.rules.max_delays}, "seats": self.seats, "seed": self.seed, "phase": self.phase,
-                "deployments": self.deployments, "initialPosition": self.initial_pos, "formations": list(self.state.formations), "migratedFrom": self.migrated_from,
+                "deployments": self.deployments, "armyChoices": self.army_choices, "armies": list(self.state.armies), "initialPosition": self.initial_pos,
+                "formations": list(self.state.formations), "migratedFrom": self.migrated_from,
                 "actionSchema": R.ACTION_SCHEMA, "rulesFingerprint": self.rules.fingerprint(),
                 "pos": self.state.pos, "turn": self.state.turn, "gone": self.state.strategoi_gone, "sd": self.state.sudden_death,
                 "choices": self.choices, "history": self.history, "outcome": self.outcome.view() if self.outcome else None, "created": self.created,
@@ -257,16 +265,17 @@ class Match:
         malformed, internally inconsistent or hand-edited raises ``RuleError("corrupt_save", ...)``; an unfinished game of older rules raises ``rules_version``."""
         doc = validate_document(data)
         version = doc["rulesVersion"]
-        if version not in (R.RULES_VERSION, "chronos.rules.v2") and doc["phase"] != OVER:
+        if version != R.RULES_VERSION and version not in R.MIGRATABLE_VERSIONS and doc["phase"] != OVER:
             raise R.RuleError("rules_version", "This unfinished game uses older Chronos rules. Start a new game; completed games remain available for replay.")
         r = doc["rules"]
         m = cls(doc["id"], doc["mode"], Rules(r["size"], r["moves"], r["win"], r["max"], r.get("delays", False), r.get("maxDelays", 1)), doc["seats"], doc["seed"])
-        m.state = State(m.rules, doc["pos"], doc["turn"], doc["gone"], doc["sd"], doc.get("formations"))
+        m.state = State(m.rules, doc["pos"], doc["turn"], doc["gone"], doc["sd"], doc.get("formations"), doc.get("armies"))
         m.deployments, m.initial_pos = doc.get("deployments", [None, None]), doc.get("initialPosition", list(State.initial(m.rules).pos))
-        m.migrated_from = version if version == "chronos.rules.v2" else doc.get("migratedFrom")
+        m.army_choices = list(doc.get("armyChoices", [None, None]))
+        m.migrated_from = version if version in R.MIGRATABLE_VERSIONS else doc.get("migratedFrom")
         m.phase, m.choices, m.history, m.created = doc["phase"], list(doc["choices"]), list(doc["history"]), doc["created"]
         m.decisions = list(doc["decisions"])
-        m.rules_version = R.RULES_VERSION if version == "chronos.rules.v2" else version
+        m.rules_version = R.RULES_VERSION if version in R.MIGRATABLE_VERSIONS else version
         m.npc_stream = doc["npcStream"]
         if doc["outcome"]:
             o = doc["outcome"]
@@ -367,6 +376,19 @@ def validate_document(data: Any) -> dict[str, Any]:
         formations = doc.get("formations", ["classic", "classic"])
         if not isinstance(formations, (list, tuple)) or len(formations) != 2 or any(f not in R.FORMATION_NAMES for f in formations):
             raise _corrupt("the formation names are malformed")
+        armies = doc.setdefault("armies", [R.CLASSIC_SCOUTS, R.CLASSIC_SCOUTS])               # absent in v2/v3 saves: every army was Classic
+        if not isinstance(armies, (list, tuple)) or len(armies) != 2:
+            raise _corrupt("the armies are malformed")
+        for n in armies:
+            R.validate_scouts(n)
+        army_choices = doc.setdefault("armyChoices", [R.CLASSIC_SCOUTS if d is not None else None for d in deployments])
+        if not isinstance(army_choices, list) or len(army_choices) != 2 or any((c is None) != (d is None) for c, d in zip(army_choices, deployments)):
+            raise _corrupt("the army commitments do not match the deployment commitments")
+        for n in army_choices:
+            if n is not None:
+                R.validate_scouts(n)
+        if version == R.RULES_VERSION and all(c is not None for c in army_choices) and list(armies) != list(army_choices):
+            raise _corrupt("the armies on the board differ from the committed armies")
     except R.RuleError as exc:
         raise _corrupt(f"the deployment is invalid ({exc.message})") from exc
     if doc["phase"] == DEPLOYMENT:
@@ -381,7 +403,7 @@ def validate_document(data: Any) -> dict[str, Any]:
                 before = record["before"]
                 if not isinstance(before, list) or len(before) != total or any(type(t) is not int or t < -1 or t >= built.size**2 for t in before):
                     raise ValueError("bad before-position")
-                state = State(built, before, record["turn"], bool(record.get("strategoiGoneBefore")), bool(record.get("suddenDeath")))
+                state = State(built, before, record["turn"], bool(record.get("strategoiGoneBefore")), bool(record.get("suddenDeath")), armies=record.get("armies"))
                 if len(record["plans"]) != 2:
                     raise ValueError("bad plan pair")
                 for side in (0, 1):

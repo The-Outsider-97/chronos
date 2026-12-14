@@ -185,11 +185,11 @@ def make_candidates(ctx: Ctx, styles: Sequence[str], per_style: int, rng: random
         filler = build_plan(ctx, styles[0], rng, noise=0.0)
         tactical = []
         for piece in ctx.alive:
-            for dst, mid in R.reach(ctx.size, R.kind_of(piece), ctx.state.pos[piece]):
+            for dst, mid in R.reach(ctx.size, ctx.state.kinds[piece], ctx.state.pos[piece]):
                 blocker = ctx.state.cell[mid] if mid >= 0 else -1
                 target = ctx.state.cell[dst]
                 if (blocker >= 0 and R.owner_of(blocker) != ctx.side) or (target >= 0 and R.owner_of(target) != ctx.side):
-                    priority = (int(blocker >= 0 and R.kind_of(blocker) == R.STRATEGOS) + int(target >= 0 and R.kind_of(target) == R.STRATEGOS),
+                    priority = (int(blocker >= 0 and ctx.state.kinds[blocker] == R.STRATEGOS) + int(target >= 0 and ctx.state.kinds[target] == R.STRATEGOS),
                                 R.modifier(ctx.rules, dst))
                     tactical.append((priority, piece, dst))
         for _, piece, dst in sorted(tactical, reverse=True)[:8]:

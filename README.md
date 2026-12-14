@@ -1,6 +1,6 @@
 # Chronos: Clash of Wills
 
-A simultaneous-move strategy game on 9×9, 11×11 or 13×13 boards. Each side privately selects one of five predefined opening formations or a Custom formation, then plans up to **3, 4, 5 or 6 execution slots** per turn (default **5**). Optional **tactical delays**, disabled by default, leave one internal slot empty while preserving later orders. Both plans resolve simultaneously, slot by slot. Win by eliminating the enemy Strategos, holding the core-point target, or taking the first lead when a side's surviving scoring potential is insufficient.
+A simultaneous-move strategy game on 9×9, 11×11 or 13×13 boards. Each side privately selects **its army** (2 to 7 Scouts, the rest Wardens, one Strategos; Classic is 6 Scouts and 2 Wardens) and one of five predefined opening formations or a Custom formation, then plans up to **3, 4, 5 or 6 execution slots** per turn (default **5**). Optional **tactical delays**, disabled by default, leave one internal slot empty while preserving later orders. Both plans resolve simultaneously, slot by slot. Win by eliminating the enemy Strategos, holding the core-point target, or taking the first lead when a side's surviving scoring potential is insufficient.
 
 See [strategic expansion: implementation and measured evidence](docs/STRATEGIC_EXPANSION.md) for exact formations, compatibility, tests and benchmark limitations.
 
@@ -10,7 +10,7 @@ See [strategic expansion: implementation and measured evidence](docs/STRATEGIC_E
 * **SLAI v. SLAI**: two independent SLAI seats, including headless self-play.
 
 It runs on your computer only (127.0.0.1): a Python backend on the shared SLAI server (`applications/tools`), a strict-TypeScript client on the shared UI kit, and the
-SLAI player built on SLAI's own services (the external learner, the governed knowledge repository, and the Planning, Collaborative, Evaluation and Observability agents).
+SLAI player built on SLAI's own services (the external learner, the governed knowledge repository, and the Planning, Collaborative, Evaluation, Observability and Prediction agents). When a game ends, **Play again** starts the same setup at once (or with the seats swapped).
 
 ## Start it
 

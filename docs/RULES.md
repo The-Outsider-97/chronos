@@ -8,7 +8,7 @@ The source is the printed *R3D Chronos* sheet. Where the sheet is silent, contra
 
 * **Board.** 9 × 9 (11 × 11 and 13 × 13 are kept as variants). Player 1 starts on row 1 (top), Player 2 on the last row.
 * **Core.** The middle 3 × 3 tiles. Its middle tile is the **centre** and counts double. On every board size the core stays 3 × 3.
-* **Pieces.** Nine per side. The Classic formation orders the home row as Scout, Scout, Scout, Warden, **Strategos**, Warden, Scout, Scout, Scout; the other formations retain the same counts.
+* **Pieces.** Nine per side: one Strategos, at least one Warden and at least two Scouts, chosen privately as the side's **army** (see below). Classic is 6 Scouts and 2 Wardens, and orders the home row Scout, Scout, Scout, Warden, **Strategos**, Warden, Scout, Scout, Scout; every other formation of that army keeps the same counts.
   On the larger boards the extra home-row tiles are left empty, so the Strategos and Wardens stay in the middle.
 * **Value.** Strategos 3, Warden 2, Scout 1. A piece on the core scores its value; on the centre, double. The sheet's examples (a Strategos on the centre is 6,
   a Strategos and a Warden on the core 5, a Warden on the centre and one on the core 6, a Strategos and two Scouts 5, two Wardens and a Scout 5) are a test.
@@ -18,6 +18,10 @@ The source is the printed *R3D Chronos* sheet. Where the sheet is silent, contra
 * **Winning.** Eliminate the enemy Strategos, or hold **5 or more core points** (the target is `win_points`, 5 by default; this page says 5 where the rules are the defaults).
 
 ## Private deployment and configurable timing
+
+**Army.** Before arranging the home rank each side picks how many of its eight non-Strategos pieces are Scouts: 2, 3, 4, 5, 6 (Classic) or 7; the rest are Wardens. In 9 × 9 that includes 7 Scouts + 1 Warden + 1 Strategos and 2 Scouts + 6 Wardens + 1 Strategos. The army is committed together with the formation, privately and at the same moment as the opponent's, and both are revealed together. Piece identifiers do not change (A1–A9, B1–B9, Strategos always A5/B5); which identifiers are Wardens follows the army (outward from the Strategos), so a plan, a log or an older record means the same thing everywhere. The five predefined formations exist for every army with the same shape, and a Custom arrangement is any placement of the nine identifiers on the home rank. The scripted NPC plays Classic unless `app.npc_random_armies` is set.
+
+A Warden is worth 2 and a Scout 1 for material, core points and the tie-breaks, so an army with more Wardens is worth more *on paper* and covers less ground in practice (a Warden moves one tile straight). Which effect wins is not established by the rules; see [the army screen](SLAI.md#armies-and-deployment-learning) for what scripted players do, and note that nothing here claims the compositions are balanced.
 
 Choose exactly one of Classic, Central Concentration, Distributed Defence, Flank Reinforcement, Strategos Protection or Custom. All nine pieces occupy distinct tiles of the centred nine-tile home rank, on every board size. Classic preserves the original lineup. Exact patterns and orientation are listed in [the strategic expansion reference](STRATEGIC_EXPANSION.md#formations-and-deployment).
 
@@ -97,4 +101,4 @@ Both choices are made in secret and revealed together. The server never reports 
 
 ## Persistence and rule versions
 
-The active schema is `chronos.rules.v3` / `chronos.plan.v2`. V2 games explicitly migrate with delays disabled and preserve historical 1–9-slot limits. Completed v1 games remain replayable. In-progress seeds and private deployment commitments are never included in public views; full exports are available after a match ends.
+The active schema is `chronos.rules.v4` / `chronos.plan.v2`. V3 and v2 games that are not finished migrate as Classic armies (v2 also with delays disabled and its historical 1–9-slot limits); finished ones replay unchanged. The version is part of the rule-set fingerprint, so opponent models, learner checkpoints and evaluation caches made under v3 are not reused (they would describe a different game). Completed v1 games remain replayable. In-progress seeds and private deployment commitments are never included in public views; full exports are available after a match ends.

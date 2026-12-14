@@ -8,7 +8,8 @@ What each agent is used for
     planning       the HTN decomposition of a style (``plan_style``) into steps whose preconditions are facts about the position; a style with no feasible
                    decomposition is masked out of the learner's choices
     collaborative  a second opinion on the risk to the Strategos (``assess_risk``), bounded by a domain floor so the agent can veto a plan but never force one
-    evaluation     a periodic health forecast (``predict``), in the background
+    evaluation     a periodic health forecast (``predict``), in the background; and the *independent re-check* of the game's own claims (``independent_comparison``)
+    prediction     a shadow forecast of the points margin two turns ahead, reconciled with what happened; advisory, it never steers a decision (see ``forecast``)
     observability  batches of decision latencies, throughput and events, in the background
 The knowledge agent's governed repository is used by ``knowledge.TacticStore``; the learner by ``learner.ChronosLearner``.
 """
@@ -17,11 +18,13 @@ from __future__ import annotations
 import threading
 import time
 import traceback
+from datetime import datetime, timezone
 from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureTimeout
 from typing import Any, Callable
 
 from ..tools.agents import AgentHub, AgentSpec
+from .forecast import STEPS, Scoreboard, persistence
 from .heur import STYLES
 
 SPECS = (
@@ -29,12 +32,17 @@ SPECS = (
     AgentSpec("collaborative", "Collaborative Agent", "collaborative_agent", "CollaborativeAgent", "Second opinion on the risk to the Strategos"),
     AgentSpec("evaluation", "Evaluation Agent", "evaluation_agent", "EvaluationAgent", "Periodic health forecast of the decision pipeline"),
     AgentSpec("observability", "Observability Agent", "observability_agent", "ObservabilityAgent", "Latency, throughput and event telemetry of the decisions"),
+    AgentSpec("prediction", "Prediction Agent", "prediction_agent", "PredictionAgent", "Shadow forecast of the points margin, reconciled with what happened"),
 )
 STAGES = tuple(s.key for s in SPECS)
 HUB = AgentHub(SPECS)                              # the shared hub (``--check`` probes it); a bridge built without one uses it
 PENDING_MAX = 256                                     # telemetry waiting for the observability agent: never more than this, whatever the agent does
 HEALTH_WINDOW = 60                                    # decisions the health forecast looks at
 FLUSH_AT = 20                                         # a batch goes out when this many records are waiting
+MARGIN_TARGET = "chronos.margin"                      # the Prediction Agent's target id for the points margin
+MARGIN_LAG_STEPS = 3                                  # the agent refuses data older than a few steps and outcomes in the future: the series ends this many steps before "now",
+MARGIN_STEP_SECONDS = 60.0                            # so both forecast times are already in the past and can be reconciled at once (the clock is only a carrier of order)
+RECHECK_EVERY = 100                                   # reconciled forecast cases between independent re-checks of the forecasts
 RISK_FLOOR = 0.55                                    # a plan is never vetoed below this chance of losing the Strategos, whatever the agent's adaptive threshold says
 
 # HTN: style -> (step, fact it needs or None). A style is feasible when its steps' facts all hold.
@@ -118,6 +126,11 @@ class SlaiBridge:
         self.last_forecast: dict[str, Any] = {}
         self.last_report: dict[str, Any] = {}
         self.verdicts = self.vetoes = self.decompositions = self.masked_total = 0
+        self.scoreboard = Scoreboard()
+        self.checks: dict[str, dict[str, Any]] = {}                    # profile -> the Evaluation Agent's last independent verdict (or why there is none)
+        self._checked_at = 0
+        self._outcomes = 0
+        self.last_health: dict[str, Any] | None = None                 # the Prediction Agent's own report on its margin forecasts, refreshed every few outcomes
         self._decisions = 0
 
     def _factory(self, key: str) -> Callable[[Any], Any]:
@@ -304,6 +317,103 @@ class SlaiBridge:
         except Exception as exc:                                                 # noqa: BLE001
             return ("veto" if risk >= 0.75 else "proceed"), f"lite ({type(exc).__name__}: {str(exc)[:60]})"
 
+    # ------------------------------------------------------------------------------------------------------------------ prediction (shadow)
+    def forecast_margin(self, history: list[float]) -> dict[str, Any]:
+        """Forecast the next ``STEPS`` values of a margin series. ``{"status", "model", "forecastId", "steps": [{step, point, time?, interval?}], "how"}``.
+
+        The real agent when it answers with a forecast; the persistence baseline otherwise (status ``baseline``), and ``how`` says which and why."""
+        base = {"status": "baseline", "model": "persistence", "forecastId": None, "steps": persistence(history)}
+        if len(history) < 2:
+            return {**base, "how": "baseline (too few turns)"}
+        try:
+            def predict(agent: Any) -> Any:
+                last = time.time() - MARGIN_LAG_STEPS * MARGIN_STEP_SECONDS
+                observations = [{"observed_at": last - (len(history) - 1 - i) * MARGIN_STEP_SECONDS, "value": float(v)} for i, v in enumerate(history)]
+                return agent.predict(target={"target_id": MARGIN_TARGET, "type": "continuous", "unit": "points"}, horizon={"steps": STEPS, "step_seconds": MARGIN_STEP_SECONDS},
+                                     data={"observations": observations}, model={"id": "auto"})
+            out = self.call("prediction", predict, 1.0)
+            data = out.get("data") if isinstance(out, dict) else None
+            if not isinstance(data, dict):
+                raise ValueError("no forecast in the answer")
+            status, model = str(data.get("status")), str((data.get("model") or {}).get("model_id"))
+            self.scoreboard.count(status, model)
+            steps = []
+            for f in data.get("forecasts") or []:
+                point = float(f["point"])
+                interval = None
+                if isinstance(f.get("interval"), (list, tuple)) and len(f["interval"]) == 2:
+                    interval = [float(f["interval"][0]), float(f["interval"][1])]
+                elif f.get("lower") is not None and f.get("upper") is not None:
+                    interval = [float(f["lower"]), float(f["upper"])]
+                steps.append({"step": int(f["step"]), "point": point, "time": f.get("time"), "interval": interval})
+            if status not in ("issued", "limited") or len(steps) != STEPS:
+                reason = (data.get("abstention") or {}).get("reason", status)
+                return {**base, "how": f"baseline (the agent abstained: {reason})"}
+            return {"status": status, "model": model, "forecastId": data.get("forecast_id"), "steps": steps, "how": f"real ({status}, model {model})"}
+        except Exception as exc:                                                 # noqa: BLE001
+            self.scoreboard.count("baseline", None)
+            return {**base, "how": f"baseline ({type(exc).__name__}: {str(exc)[:80]})"}
+
+    def report_outcome(self, case: dict[str, Any]) -> None:
+        """Tell the Prediction Agent what the margin turned out to be (best effort: the scoreboard does not depend on it)."""
+        if not case.get("real") or not case.get("forecastId") or not self.usable("prediction"):
+            return
+        try:
+            self.call("prediction", lambda agent: agent.submit_outcome(forecast_id=case["forecastId"], target_id=MARGIN_TARGET, step=int(case["step"]), observed_at=case["time"],
+                                                                       value=float(case["reference"])), 1.0)
+            self._outcomes += 1
+            if self._outcomes % 10 == 1:
+                self.refresh_health()
+        except Exception:                                                        # noqa: BLE001 - already counted by the stage
+            pass
+
+    def refresh_health(self) -> None:
+        if not self.usable("prediction"):
+            return
+        try:
+            out = self.call("prediction", lambda agent: agent.get_predictive_health(target_id=MARGIN_TARGET), 1.0)
+            targets = ((out or {}).get("data") or {}).get("targets") or []
+            self.last_health = targets[0] if targets else None
+        except Exception:                                                        # noqa: BLE001
+            pass
+
+    def maybe_recheck_forecasts(self) -> None:
+        """Every ``RECHECK_EVERY`` reconciled cases, ask the Evaluation Agent to re-check the forecasts from the raw cases, in the background."""
+        cases = self.scoreboard.cases
+        if len(cases) - self._checked_at < RECHECK_EVERY or not self.usable("evaluation"):
+            return
+        self._checked_at = len(cases)
+        records = [{"block": c["block"], "reference": [c["reference"]], "candidate": [c["candidate"]], "baseline": [c["baseline"]],
+                    **({"interval": c["interval"]} if c.get("interval") else {})} for c in cases]
+        self.background("evaluation", lambda agent: self.checks.__setitem__("forecast", self._verdict(agent, "forecast", records, None)))
+
+    # ------------------------------------------------------------------------------------------------------------------ independent check
+    @staticmethod
+    def _verdict(agent: Any, profile: str, records: list[dict[str, Any]], claims: dict[str, Any] | None) -> dict[str, Any]:
+        out = agent.evaluate_independently(records, profile=profile, claims=claims)
+        report = out.get("report") if isinstance(out, dict) else None
+        if report is None and isinstance(out, dict):
+            report = (out.get("data") or {}).get("report")
+        if not isinstance(report, dict):
+            return {"status": "not checked", "reason": "the Evaluation Agent returned no report"}
+        m = report.get("metrics", {})
+        return {"status": "checked", "profile": profile, "verdict": report.get("verdict"), "cases": m.get("cases"), "games": m.get("blocks"), "errorRatio": m.get("error_ratio"),
+                "errorRatioInterval": m.get("error_ratio_interval"), "coverage": m.get("coverage"), "violations": m.get("violations"),
+                "gates": [{"gate": g.get("gate"), "value": g.get("value"), "limit": g.get("limit"), "passed": g.get("passed")} for g in report.get("gates", [])],
+                "scope": report.get("scope"), "digest": str(report.get("data_digest", ""))[:16], "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+
+    def independent_check(self, profile: str, records: list[dict[str, Any]], claims: dict[str, Any] | None = None, budget_s: float = 8.0) -> dict[str, Any]:
+        """Have the Evaluation Agent recompute a candidate-versus-baseline comparison from raw cases. When it cannot, the answer is ``not checked`` and says why:
+        the result is never recomputed locally and presented as the agent's."""
+        if not self.usable("evaluation"):
+            return {"status": "not checked", "reason": f"the Evaluation Agent is {self.stages['evaluation'].state}"}
+        try:
+            res = self.call("evaluation", lambda agent: self._verdict(agent, profile, records, claims), budget_s)
+        except Exception as exc:                                                 # noqa: BLE001
+            res = {"status": "not checked", "reason": f"{type(exc).__name__}: {str(exc)[:120]}"}
+        self.checks[profile] = res
+        return res
+
     # ------------------------------------------------------------------------------------------------------------------ telemetry and forecasts
     def _enqueue(self, decisions: list[dict[str, Any]]) -> None:
         """Append to the bounded transport queue; the oldest records are dropped and counted when it is full."""
@@ -364,6 +474,7 @@ class SlaiBridge:
                 "agents": {k: {**s.view(), "label": next(sp.label for sp in SPECS if sp.key == k), "purpose": next(sp.purpose for sp in SPECS if sp.key == k)}
                            for k, s in self.stages.items()},
                 "planning": {"decompositions": self.decompositions, "stylesMasked": self.masked_total}, "risk": {"verdicts": self.verdicts, "vetoes": self.vetoes},
+                "prediction": {**self.scoreboard.summary(), "health": self.last_health}, "checks": dict(self.checks),
                 "telemetry": {"batchesSent": self.sent, "pending": len(self.pending), "pendingMax": PENDING_MAX, "dropped": self.telemetry_dropped,
                               "fallbackRate": self.fallback_rate(), "healthWindow": len(self.health), "lastReport": self.last_report}, "forecast": self.last_forecast}
 

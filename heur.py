@@ -10,7 +10,7 @@ from functools import lru_cache
 from typing import Any, Sequence
 
 from . import rules as R
-from .rules import Move, Rules, State, STRATEGOS, VALUE, WARDEN, kind_of, owner_of
+from .rules import Move, Rules, State, STRATEGOS, VALUE, WARDEN, owner_of
 
 STYLES = ("core_rush", "core_hold", "hunt", "guard", "contest", "trade", "probe")
 STYLE_LABELS = {"core_rush": "Core rush", "core_hold": "Core hold", "hunt": "Strategos hunt", "guard": "Guard the Strategos", "contest": "Contest the core",
@@ -61,7 +61,7 @@ class Ctx:
         out = [0] * (self.size * self.size)
         st = self.state
         for p in pieces:
-            for d, mid in R.reach(self.size, kind_of(p), st.pos[p]):
+            for d, mid in R.reach(self.size, st.kinds[p], st.pos[p]):
                 if mid >= 0 and st.cell[mid] >= 0 and owner_of(st.cell[mid]) != owner_of(p):
                     continue
                 if st.cell[d] >= 0 and owner_of(st.cell[d]) == owner_of(p):
@@ -73,7 +73,7 @@ class Ctx:
 def move_features(ctx: Ctx, piece: int, dst: int) -> tuple[float, ...]:
     st, rules = ctx.state, ctx.rules
     src = st.pos[piece]
-    kind = kind_of(piece)
+    kind = st.kinds[piece]
     val = VALUE[kind]
     core = float(val * (R.modifier(rules, dst) - R.modifier(rules, src)))
     prog = float(ctx.dist[src] - ctx.dist[dst])
@@ -85,7 +85,7 @@ def move_features(ctx: Ctx, piece: int, dst: int) -> tuple[float, ...]:
         risk_s -= float(min(here, 3)) * 0.8                      # leaving a reached tile is worth something: staying is the risk
     hunt = float(ctx.man[src][ctx.foe_strategos] - ctx.man[dst][ctx.foe_strategos]) if ctx.foe_strategos >= 0 and kind != STRATEGOS else 0.0
     occupant = st.cell[dst]
-    trade = float(VALUE[kind_of(occupant)] - val) if occupant >= 0 and owner_of(occupant) == ctx.foe else 0.0
+    trade = float(VALUE[st.kinds[occupant]] - val) if occupant >= 0 and owner_of(occupant) == ctx.foe else 0.0
     if occupant >= 0 and owner_of(occupant) == ctx.foe and kind == STRATEGOS:
         trade = -9.0
     guard = 0.0
@@ -95,7 +95,7 @@ def move_features(ctx: Ctx, piece: int, dst: int) -> tuple[float, ...]:
     s_move = -1.0 if kind == STRATEGOS else 0.0
     deny = 0.0
     if occupant >= 0 and owner_of(occupant) == ctx.foe and R.in_core(rules, dst):
-        deny = float(VALUE[kind_of(occupant)] * R.modifier(rules, dst)) / 2.0
+        deny = float(VALUE[st.kinds[occupant]] * R.modifier(rules, dst)) / 2.0
     cover = 0.0
     if kind != STRATEGOS and ctx.own_strategos >= 0:
         cover = 1.0 if ctx.man[dst][ctx.own_strategos] <= 2 and ctx.own_attack[dst] >= 1 else 0.0
@@ -125,7 +125,7 @@ def plan_stats(state: State, side: int, plan: Sequence[Move]) -> dict[str, float
         prog += f[1]
         hunt += f[4]
         trade += f[5] if f[5] else 0.0
-        if kind_of(piece) == STRATEGOS:
+        if state.kinds[piece] == STRATEGOS:
             strategos_moves += 1
         occ = state.cell[dst]
         if occ >= 0 and owner_of(occ) != side:
@@ -224,8 +224,8 @@ def build_plan(ctx: Ctx, style: str, rng: random.Random, *, noise: float | None 
     # Escape an exposed Strategos before a later-slot attack can make the escape void.
     wanted = {d for _, _, d in chosen}
     threatened = ctx.own_strategos >= 0 and ctx.foe_attack[ctx.own_strategos] > 0
-    chosen.sort(key=lambda t: (0 if threatened and kind_of(t[1]) == STRATEGOS else 1,
-                               0 if state.pos[t[1]] in wanted else 1, 1 if kind_of(t[1]) == STRATEGOS else 0, -t[0]))
+    chosen.sort(key=lambda t: (0 if threatened and state.kinds[t[1]] == STRATEGOS else 1,
+                               0 if state.pos[t[1]] in wanted else 1, 1 if state.kinds[t[1]] == STRATEGOS else 0, -t[0]))
     return [(p, d) for _, p, d in chosen]
 
 
@@ -258,7 +258,7 @@ def exposure(state: State, side: int, ctx_attack: list[int] | None = None) -> in
     size = state.rules.size
     n = 0
     for p in state.alive(1 - side):
-        for d, mid in R.reach(size, kind_of(p), state.pos[p]):
+        for d, mid in R.reach(size, state.kinds[p], state.pos[p]):
             if mid >= 0 and state.cell[mid] >= 0 and owner_of(state.cell[mid]) == side:
                 continue
             if d == t:
@@ -282,9 +282,9 @@ def next_turn_points(state: State, side: int) -> float:
         t = state.pos[p]
         if t in core:
             continue
-        for d, _ in R.reach(rules.size, kind_of(p), t):
+        for d, _ in R.reach(rules.size, state.kinds[p], t):
             if d in core:
-                gain.append(VALUE[kind_of(p)])
+                gain.append(VALUE[state.kinds[p]])
                 break
     gain.sort(reverse=True)
     return state.core_points()[side] + sum(gain[:rules.moves_per_turn])
@@ -335,7 +335,7 @@ def situation(state: State, side: int) -> dict[str, Any]:
             "win": rules.win_points, "max_turns": rules.max_turns, "own_potential": potential[side], "foe_potential": potential[foe],
             "alternative_victory": R.alternative_victory_active(state), "movement_slots": rules.moves_per_turn,
             "tactical_delays": rules.tactical_delays, "max_delays": rules.max_delays,
-            "own_formation": state.formations[side], "foe_formation": state.formations[foe]}
+            "own_formation": state.formations[side], "foe_formation": state.formations[foe], "own_scouts": state.armies[side], "foe_scouts": state.armies[foe]}
 
 
 def situation_tags(sit: dict[str, Any]) -> set[str]:

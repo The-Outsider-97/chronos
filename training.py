@@ -65,6 +65,7 @@ class BatchConfig:
     max_delays: int = 1
     formations: tuple[str, ...] = ("classic",)
     custom_slots: tuple[int, ...] | None = None
+    armies: tuple[int | str, ...] = (R.CLASSIC_SCOUTS,)       # Scouts per seat (2..7), or 'adaptive': SLAI picks army and formation together from its own results
 
     def adaptation(self) -> str:
         return self.opponent_adaptation or ('persist' if self.mode == 'train' else 'frozen')
@@ -84,6 +85,8 @@ class BatchConfig:
         R.Rules(max_turns=self.max_turns, moves_per_turn=self.moves_per_turn, tactical_delays=self.tactical_delays, max_delays=self.max_delays).validate_new_match()
         if not self.formations or any(f not in (*R.FORMATION_NAMES, 'adaptive') for f in self.formations):
             raise ValueError('formations must name predefined, custom or adaptive deployments')
+        if not self.armies or any(a != 'adaptive' and (type(a) is not int or a not in R.ARMY_SCOUTS) for a in self.armies):
+            raise ValueError(f'armies are a number of Scouts from {R.ARMY_SCOUTS[0]} to {R.ARMY_SCOUTS[-1]} or adaptive')
         if 'custom' in self.formations and (self.custom_slots is None or len(self.custom_slots) != 9 or any(type(c) is not int for c in self.custom_slots) or set(self.custom_slots) != set(range(9))):
             raise ValueError('custom formations require a permutation of the nine home-rank slots')
         if self.adaptation() not in ('frozen', 'session', 'persist') or (self.mode != 'train' and self.adaptation() == 'persist'):
@@ -366,14 +369,17 @@ def run_batch(config: BatchConfig, directory: Path, *, brain: SlaiBrain | None =
                 match.begin_deployment()
                 for seat in (0, 1):
                     formation = config.formations[(pair + int(seat != side)) % len(config.formations)]
-                    if formation == 'adaptive':
-                        formation = brain.select_formation(match.rules, seat, 'slai' if opponent == 'self' or seat != side else f'npc:{opponent}', config.seed+pair)
+                    scouts = config.armies[(pair + int(seat != side)) % len(config.armies)]
+                    if 'adaptive' in (formation, scouts):
+                        picked = brain.select_deployment(match.rules, seat, 'slai' if opponent == 'self' or seat != side else f'npc:{opponent}', config.seed+pair)
+                        scouts = picked[0] if scouts == 'adaptive' else scouts
+                        formation = picked[1] if formation == 'adaptive' else formation
                     if formation == 'custom':
                         zone = R.deployment_zone(match.rules, seat)
                         tiles = [zone[c if seat == 0 else 8-c] for c in config.custom_slots]
                     else:
-                        tiles = R.formation_tiles(match.rules, seat, formation)
-                    match.submit_formation(seat, tiles)
+                        tiles = R.formation_tiles(match.rules, seat, formation, scouts)
+                    match.submit_formation(seat, tiles, scouts)
             start = next((d['batchStart'] for d in match.decisions if 'batchStart' in d), None)
             if start is None:
                 if old is not None:
@@ -505,6 +511,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--tactical-delays', action='store_true')
     parser.add_argument('--max-delays', type=int, choices=(0, 1), default=1)
     parser.add_argument('--formations', nargs='+', choices=(*R.FORMATION_NAMES, 'adaptive'), default=['classic'])
+    parser.add_argument('--armies', nargs='+', default=[str(R.CLASSIC_SCOUTS)], help='Scouts per seat (2-7; the other eight pieces are Wardens and one Strategos), or adaptive')
     parser.add_argument('--custom-slots', type=int, nargs=9, help='piece-index order mapped to portable home-rank slots 0..8')
     parser.add_argument('--curriculum', action='store_true')
     parser.add_argument('--memory-policy', action='store_true', help='explicitly disable durable checkpoints for a mechanics experiment')
@@ -519,6 +526,7 @@ def main(argv: list[str] | None = None) -> int:
     reference = args.pop('reference_report')
     args['sizes'], args['opponents'] = tuple(args['sizes']), tuple(args['opponents'])
     args['formations'] = tuple(args['formations'])
+    args['armies'] = tuple(a if a == 'adaptive' else int(a) for a in args['armies'])
     if args['custom_slots'] is not None:
         args['custom_slots'] = tuple(args['custom_slots'])
     try:

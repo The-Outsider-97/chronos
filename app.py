@@ -40,10 +40,10 @@ SLUG, TITLE, DEFAULT_PORT = "chronos", "Chronos", 8772
 HERE = Path(__file__).resolve().parent
 FIELDS = {"port": Field(DEFAULT_PORT, 1024, 65535), "max_request_bytes": Field(1024 * 1024, 4096, 8 * 1024 * 1024), "games_kept": Field(40, 4, 400),
           "max_auto_turns": Field(60, 1, 400), "max_turns": Field(40, 4, 400), "moves_per_turn": Field(5, 3, 6), "win_points": Field(5, 1, 40), "backups_kept": Field(8, 1, 100),
-          "tactical_delays": Field(False, kind=bool), "max_delays": Field(1, 0, 1),
+          "tactical_delays": Field(False, kind=bool), "max_delays": Field(1, 0, 1), "npc_random_armies": Field(False, kind=bool),
           "seed": Field(0, 0, 2**31 - 1)}
 SLAI_FIELDS = {"samples": Field(28, 4, 200), "per_style": Field(5, 1, 20), "lookahead_turns": Field(2, 1, 2), "style_bonus": Field(0.07, 0.0, 1.0, float), "override_margin": Field(0.12, 0.0, 2.0, float),
-               "learning_min_episodes": Field(4, 1, 100), "learning_max_episodes": Field(8, 1, 400)}
+               "learning_min_episodes": Field(4, 1, 100), "learning_max_episodes": Field(8, 1, 400), "governor": Field(True, kind=bool)}
 
 
 @dataclass
@@ -62,6 +62,7 @@ class Settings:
     config_path: Path
     tactical_delays: bool = False
     max_delays: int = 1
+    npc_random_armies: bool = False
     note: str | None = None
 
 
@@ -103,7 +104,8 @@ class ChronosApp:
             except Exception:                                                  # noqa: BLE001 - the brain falls back to reading the library, and says so
                 pass
             cfg = BrainConfig(think_ms=THINK_MS[p["think"]], samples=settings.slai["samples"], per_style=settings.slai["per_style"], style_bonus=settings.slai["style_bonus"],
-                              override_margin=settings.slai["override_margin"], lookahead_turns=settings.slai.get("lookahead_turns", 2))
+                              override_margin=settings.slai["override_margin"], lookahead_turns=settings.slai.get("lookahead_turns", 2),
+                              governor=bool(settings.slai.get("governor", True)) and not settings.seed)     # a fixed seed asks for repeatable play: effort then never depends on timing
             self.brain = SlaiBrain(self.bridge, self.learner, self.tactics, ModelBook(self.store.load_model, self.store.save_model, self.store.quarantine_model), cfg, seed=seed)
         self.matches: OrderedDict[str, Match] = OrderedDict()
         self.npcs: dict[tuple[str, int], Npc] = {}
@@ -204,13 +206,15 @@ class ChronosApp:
             for s in (0, 1):
                 if seats[s]["kind"] == "npc":
                     self._npc(m, s)
-                    key = random.Random(decision_seed(seed, "npc", 0, s, "formation")).choice(R.FORMATION_NAMES[:-1])
-                    m.submit_formation(s, R.formation_tiles(rules, s, key))
+                    pick = random.Random(decision_seed(seed, "npc", 0, s, "formation"))
+                    key = pick.choice(R.FORMATION_NAMES[:-1])
+                    scouts = pick.choice(R.ARMY_SCOUTS) if self.settings.npc_random_armies else R.CLASSIC_SCOUTS     # the NPC plays Classic unless configured otherwise
+                    m.submit_formation(s, R.formation_tiles(rules, s, key, scouts), scouts)
                 elif seats[s]["kind"] == "slai" and self.brain is not None:
                     foe = seats[1 - s]
                     opponent = "player" if foe["kind"] == "player" else f"npc:{foe.get('level', 'veteran')}" if foe["kind"] == "npc" else "slai"
-                    key = self.brain.select_formation(rules, s, opponent, seed)
-                    m.submit_formation(s, R.formation_tiles(rules, s, key))
+                    scouts, key = self.brain.select_deployment(rules, s, opponent, seed)
+                    m.submit_formation(s, R.formation_tiles(rules, s, key, scouts), scouts)
             self._remember(m)
             self.current = m.id
             self.store.save_match(m)
@@ -310,8 +314,9 @@ class ChronosApp:
             raise BadRequest("Explicitly confirm your final formation before deployment.")
         try:
             key = body.get("formation", "custom")
-            tiles = R.parse_formation(m.rules, side, body.get("pieces")) if key == "custom" else R.formation_tiles(m.rules, side, key)
-            m.submit_formation(side, tiles)
+            scouts = R.validate_scouts(body.get("scouts", R.CLASSIC_SCOUTS))
+            tiles = R.parse_formation(m.rules, side, body.get("pieces")) if key == "custom" else R.formation_tiles(m.rules, side, key, scouts)
+            m.submit_formation(side, tiles, scouts)
         except R.RuleError as exc:
             raise rule_error(exc) from exc
         self.store.save_match(m)
@@ -383,7 +388,9 @@ class ChronosApp:
                   "rules": {"version": R.RULES_VERSION, "movesPerTurn": self.settings.moves_per_turn, "winPoints": self.settings.win_points, "maxTurns": self.settings.max_turns, "values": list(R.VALUE),
                           "movementLimits": list(R.MATCH_MOVE_LIMITS), "tacticalDelays": self.settings.tactical_delays, "maxDelays": self.settings.max_delays,
                           "formations": [{"key": key, "label": label} for key, label in zip(R.FORMATION_NAMES, R.FORMATION_LABELS)],
-                          "kinds": list(R.KIND_NAMES), "lineup": [R.KIND_NAMES[k] for k in R.LINEUP]},
+                          "kinds": list(R.KIND_NAMES), "lineup": [R.KIND_NAMES[k] for k in R.LINEUP],
+                          "armies": [{"scouts": n, "wardens": R.PIECES_PER_SIDE - 1 - n, "label": R.army_label(n), "kinds": [R.KIND_NAMES[k] for k in R.army_kinds(n)]} for n in R.ARMY_SCOUTS],
+                          "classicScouts": R.CLASSIC_SCOUTS, "npcRandomArmies": self.settings.npc_random_armies},
                 "slai": {"available": self.brain is not None, "learning": self.learner.status(), "agents": self.bridge.status() if self.brain is not None else None},
                 "current": None if cur is None else cur.summary(), "storage": {"dataDir": str(self.settings.data_dir)}, "limits": {"maxAutoTurns": self.settings.max_auto_turns},
                 "models": {"styles": model3d.styles(), "available": model3d.available()}}

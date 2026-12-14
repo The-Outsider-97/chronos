@@ -37,7 +37,7 @@ def position(placements: dict[str, tuple[int, int]], pad: bool = True) -> State:
             for p in range(side * 9, side * 9 + 9):
                 if sum(1 for q in range(side * 9, side * 9 + 9) if pos[q] >= 0) >= 5:
                     break
-                if pos[p] < 0 and R.kind_of(p) == R.SCOUT:
+                if pos[p] < 0 and R.kind_of(p, R.CLASSIC_SCOUTS) == R.SCOUT:
                     while T(row, col) in pos:
                         col += 1
                     pos[p] = T(row, col)

@@ -71,7 +71,7 @@ class ScoringPotential(unittest.TestCase):
         for mask in range(1 << 9):
             ids = [p for p in range(9) if mask & (1 << p)]
             state = R.State(R.Rules(), [p if p in ids else -1 for p in range(18)])
-            values = [R.VALUE[R.kind_of(p)] for p in ids]
+            values = [R.VALUE[R.kind_of(p, R.CLASSIC_SCOUTS)] for p in ids]
             expected = sum(values) + max(values, default=0)
             self.assertEqual(R.maximum_core_points(state, 0), expected)
 

@@ -23,7 +23,7 @@ def match_with(placements: dict[str, tuple[int, int]], pad: bool = True, **kw: o
         pos[R.piece_from_id(pid)] = T(r, c)
     if pad:
         for side, row in ((0, 0), (1, 8)):
-            spare = [p for p in range(side * 9, side * 9 + 9) if pos[p] < 0 and R.kind_of(p) == R.SCOUT]
+            spare = [p for p in range(side * 9, side * 9 + 9) if pos[p] < 0 and R.kind_of(p, R.CLASSIC_SCOUTS) == R.SCOUT]
             col = 0
             while sum(1 for p in range(side * 9, side * 9 + 9) if pos[p] >= 0) < 5 and spare:
                 while T(row, col) in pos:

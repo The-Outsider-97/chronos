@@ -108,7 +108,7 @@ The existing pipeline is extended, not replaced:
   uses a deterministic per-seat seed. It is not a solved opening book.
 - Revealed deployments, movement budgets, delay availability and observed delay
   use are represented in the existing style learner. Its feature vector grows
-  from 27 to **43** features. The seven style actions are unchanged.
+  from 27 to **43** features (47 since 3.2; see `SLAI.md`). The seven style actions are unchanged.
 - The opponent model learns formation frequencies, delay frequency and slot-kind
   ordering. It preserves dependencies when sampling reordered movement plans.
 - Candidate generation covers eligible delays and targeted interception candidates.

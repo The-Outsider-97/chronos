@@ -3,8 +3,9 @@ asks this module; nothing re-implements a rule.
 
 Board and pieces
     A square board (9x9; 11x11 and 13x13 are accepted variants), the middle 3x3 is the *core* and its middle tile the *centre* (x2). Each side has nine pieces
-    on its home row. Classic orders Scout Scout Scout Warden Strategos Warden Scout Scout Scout; four other predefined formations and Custom retain the same pieces.
-    Deployment is privately committed and simultaneously revealed. Values: Strategos 3, Warden 2, Scout 1.
+    on its home row: always one Strategos and eight others, of which 2 to 7 are Scouts and the rest Wardens (the *army*; Classic is six Scouts and two Wardens,
+    ordered Scout Scout Scout Warden Strategos Warden Scout Scout Scout). Five predefined formations and Custom arrange any army.
+    Army and formation are privately committed together and simultaneously revealed. Values: Strategos 3, Warden 2, Scout 1.
     Strategos moves one adjacent tile in any of eight directions. A Scout moves up to two tiles orthogonally or one diagonally; a Warden moves one tile orthogonally.
 
 A turn
@@ -42,19 +43,67 @@ LINEUP = (SCOUT, SCOUT, SCOUT, WARDEN, STRATEGOS, WARDEN, SCOUT, SCOUT, SCOUT)
 PIECES_PER_SIDE = 9
 SIDE_LETTERS = ("A", "B")
 SIZES = (9, 11, 13)
-RULES_VERSION = "chronos.rules.v3"
+RULES_VERSION = "chronos.rules.v4"
+# Older documents this version can still open: v3 (every army Classic, no army field) and v2 (also delays off, 1-9 slots). Unfinished ones are migrated, finished ones replay.
+MIGRATABLE_VERSIONS = ("chronos.rules.v2", "chronos.rules.v3")
 ACTION_SCHEMA = "chronos.plan.v2"
 MATCH_MOVE_LIMITS = (3, 4, 5, 6)
 FORMATION_NAMES = ("classic", "central_concentration", "distributed_defence", "flank_reinforcement", "strategos_protection", "custom")
 FORMATION_LABELS = ("Classic", "Central Concentration", "Distributed Defence", "Flank Reinforcement", "Strategos Protection", "Custom")
-# Home-rank deployment is unchanged. Patterns name piece KINDS, not interchangeable Scout identities.
-FORMATION_PATTERNS = (
-    LINEUP,
-    (SCOUT, SCOUT, SCOUT, WARDEN, WARDEN, STRATEGOS, SCOUT, SCOUT, SCOUT),
-    (SCOUT, WARDEN, SCOUT, SCOUT, STRATEGOS, SCOUT, SCOUT, WARDEN, SCOUT),
-    (WARDEN, SCOUT, SCOUT, SCOUT, STRATEGOS, SCOUT, SCOUT, SCOUT, WARDEN),
-    (SCOUT, SCOUT, WARDEN, STRATEGOS, WARDEN, SCOUT, SCOUT, SCOUT, SCOUT),
-)
+
+# The army: one Strategos, 2..7 Scouts, and the rest of the nine Wardens. Piece identifiers are stable per army (A5/B5 is always the Strategos); *which*
+# identifiers are Wardens is decided here and nowhere else. The Classic army (six Scouts) is the original lineup, so every older document reads unchanged.
+ARMY_SCOUTS = tuple(range(2, 8))
+CLASSIC_SCOUTS = 6
+STRATEGOS_INDEX = 4
+WARDEN_INDEXES = (3, 5, 2, 6, 1, 7, 0, 8)          # identifiers become Wardens in this order, outward from the Strategos
+
+
+def validate_scouts(scouts: Any) -> int:
+    if type(scouts) is not int or scouts not in ARMY_SCOUTS:
+        raise RuleError("army", f"An army has {ARMY_SCOUTS[0]} to {ARMY_SCOUTS[-1]} Scouts, one Strategos and Wardens for the rest (at least one Warden).")
+    return scouts
+
+
+@lru_cache(maxsize=None)
+def army_kinds(scouts: int) -> tuple[int, ...]:
+    """The kind of each of a side's nine pieces (by identifier) in an army of ``scouts`` Scouts."""
+    wardens = PIECES_PER_SIDE - 1 - validate_scouts(scouts)
+    kinds = [SCOUT] * PIECES_PER_SIDE
+    kinds[STRATEGOS_INDEX] = STRATEGOS
+    for index in WARDEN_INDEXES[:wardens]:
+        kinds[index] = WARDEN
+    return tuple(kinds)
+
+
+def army_label(scouts: int) -> str:
+    return f"{scouts} Scouts · {PIECES_PER_SIDE - 1 - scouts} Wardens · 1 Strategos"
+
+
+# A predefined formation is where the Strategos stands and the order in which Wardens take the other home-rank columns; the Scouts fill the rest. With two Wardens
+# these are exactly the five original layouts. Home-rank columns are numbered 0..8 from the side's own left (see ``formation_tiles`` for how the other side mirrors).
+FORMATION_SPECS = {
+    "classic": (4, (3, 5, 2, 6, 1, 7, 0, 8)),
+    "central_concentration": (5, (3, 4, 2, 6, 1, 7, 0, 8)),
+    "distributed_defence": (4, (1, 7, 3, 5, 0, 8, 2, 6)),
+    "flank_reinforcement": (4, (0, 8, 1, 7, 2, 6, 3, 5)),
+    "strategos_protection": (3, (2, 4, 1, 5, 0, 6, 7, 8)),
+}
+
+
+def formation_pattern(key: str, scouts: int = CLASSIC_SCOUTS) -> tuple[int, ...]:
+    """The kinds standing on the nine home-rank columns of formation ``key`` for an army of ``scouts`` Scouts."""
+    if key not in FORMATION_SPECS:
+        raise RuleError("formation", "Choose a predefined formation or provide a custom deployment.")
+    column, order = FORMATION_SPECS[key]
+    pattern = [SCOUT] * PIECES_PER_SIDE
+    pattern[column] = STRATEGOS
+    for index in order[:PIECES_PER_SIDE - 1 - validate_scouts(scouts)]:
+        pattern[index] = WARDEN
+    return tuple(pattern)
+
+
+FORMATION_PATTERNS = tuple(formation_pattern(key) for key in FORMATION_NAMES[:-1])      # the Classic army's five layouts (kept for the tests and the learner's schema)
 STRATEGOS_DIRECTIONS = ((-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1))
 
 CONTINUE, STOP = "continue", "stop"
@@ -92,8 +141,8 @@ class Rules:
             raise RuleError("movement_limit", "New matches use 3, 4, 5 or 6 movement slots.")
 
     @lru_cache(maxsize=256)
-    def fingerprint(self) -> str:
-        data = (RULES_VERSION, ACTION_SCHEMA, self.size, self.moves_per_turn, self.win_points, self.max_turns, self.tactical_delays, self.max_delays)
+    def fingerprint(self, version: str = RULES_VERSION) -> str:
+        data = (version, ACTION_SCHEMA, self.size, self.moves_per_turn, self.win_points, self.max_turns, self.tactical_delays, self.max_delays)
         return hashlib.sha256(json.dumps(data).encode()).hexdigest()
 
     @property
@@ -122,8 +171,9 @@ def owner_of(piece: int) -> int:
     return piece // PIECES_PER_SIDE
 
 
-def kind_of(piece: int) -> int:
-    return LINEUP[piece % PIECES_PER_SIDE]
+def kind_of(piece: int, scouts: int) -> int:
+    """The kind of ``piece`` in an army of ``scouts`` Scouts. Code that holds a state reads ``state.kinds[piece]`` instead: the two sides may field different armies."""
+    return army_kinds(scouts)[piece % PIECES_PER_SIDE]
 
 
 def piece_id(piece: int) -> str:
@@ -137,7 +187,7 @@ def piece_from_id(text: Any) -> int:
 
 
 def strategos_of(side: int) -> int:
-    return side * PIECES_PER_SIDE + LINEUP.index(STRATEGOS)
+    return side * PIECES_PER_SIDE + STRATEGOS_INDEX
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------------- geometry
@@ -205,12 +255,16 @@ def modifier(rules: Rules, cell: int) -> int:
 class State:
     """Where every piece is. ``pos[p]`` is the tile of piece ``p`` (or -1 once eliminated); ``cell[t]`` the piece on tile ``t`` (or -1)."""
 
-    __slots__ = ("rules", "pos", "cell", "turn", "strategoi_gone", "sudden_death", "formations")
+    __slots__ = ("rules", "pos", "cell", "turn", "strategoi_gone", "sudden_death", "formations", "armies", "kinds")
 
     def __init__(self, rules: Rules, pos: Sequence[int] | None = None, turn: int = 1, strategoi_gone: bool = False, sudden_death: bool = False,
-                 formations: Sequence[str] | None = None) -> None:
+                 formations: Sequence[str] | None = None, armies: Sequence[int] | None = None) -> None:
         self.rules = rules
         self.formations = tuple(formations or ("classic", "classic"))
+        self.armies = tuple(validate_scouts(n) for n in (armies or (CLASSIC_SCOUTS, CLASSIC_SCOUTS)))        # Scouts per side; the kind of every piece follows from it
+        if len(self.armies) != 2:
+            raise RuleError("army", "Both sides field an army.")
+        self.kinds = army_kinds(self.armies[0]) + army_kinds(self.armies[1])
         self.turn, self.strategoi_gone, self.sudden_death = turn, strategoi_gone, sudden_death
         self.cell = [-1] * (rules.size * rules.size)
         if pos is None:
@@ -223,18 +277,19 @@ class State:
                 self.cell[t] = p
 
     @classmethod
-    def initial(cls, rules: Rules, deployments: Sequence[Sequence[int]] | None = None) -> "State":
+    def initial(cls, rules: Rules, deployments: Sequence[Sequence[int]] | None = None, armies: Sequence[int] | None = None) -> "State":
         if deployments is None:
-            return cls(rules)
+            return cls(rules, armies=armies)
         if len(deployments) != 2:
             raise RuleError("formation", "Both sides must deploy.")
+        armies = tuple(armies or (CLASSIC_SCOUTS, CLASSIC_SCOUTS))
         tiles = [validate_formation(rules, side, deployments[side]) for side in (0, 1)]
-        return cls(rules, tiles[0] + tiles[1], formations=[identify_formation(rules, s, tiles[s]) for s in (0, 1)])
+        return cls(rules, tiles[0] + tiles[1], formations=[identify_formation(rules, s, tiles[s], armies[s]) for s in (0, 1)], armies=armies)
 
     def copy(self) -> "State":
         other = State.__new__(State)
         other.rules, other.pos, other.cell = self.rules, self.pos[:], self.cell[:]
-        other.formations = self.formations
+        other.formations, other.armies, other.kinds = self.formations, self.armies, self.kinds
         other.turn, other.strategoi_gone, other.sudden_death = self.turn, self.strategoi_gone, self.sudden_death
         return other
 
@@ -270,7 +325,7 @@ class State:
             if t >= 0:
                 m = modifier(rules, t)
                 if m:
-                    pts[p // PIECES_PER_SIDE] += VALUE[kind_of(p)] * m
+                    pts[p // PIECES_PER_SIDE] += VALUE[self.kinds[p]] * m
         return pts[0], pts[1]
 
     def core_pieces(self) -> tuple[int, int]:
@@ -285,10 +340,11 @@ class State:
         return None if p < 0 else owner_of(p)
 
     def material(self, side: int) -> int:
-        return sum(VALUE[kind_of(p)] for p in self.alive(side))
+        return sum(VALUE[self.kinds[p]] for p in self.alive(side))
 
     def key(self) -> tuple[int, ...]:
-        return tuple(self.pos)
+        """Where everything is and what it is: two positions are the same only when the armies match as well."""
+        return (*self.pos, *self.armies)
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------------- plans
@@ -356,14 +412,14 @@ def validate_plan(state: State, side: int, plan: Sequence[Move]) -> None:
         if piece in seen:
             raise RuleError("twice", f"{piece_id(piece)} cannot move twice in one turn.")
         seen.add(piece)
-        if not 0 <= dst < size * size or middle_of(size, kind_of(piece), state.pos[piece], dst) is None:
+        if not 0 <= dst < size * size or middle_of(size, state.kinds[piece], state.pos[piece], dst) is None:
             raise RuleError("out_of_reach", f"{piece_id(piece)} cannot reach that tile.")
 
 
 def legal_destinations(state: State, piece: int) -> list[int]:
     """Where ``piece`` could be sent in a plan (any tile within reach: whether the move will succeed is only known when the slot is resolved)."""
     t = state.pos[piece]
-    return [] if t < 0 else [d for d, _ in reach(state.rules.size, kind_of(piece), t)]
+    return [] if t < 0 else [d for d, _ in reach(state.rules.size, state.kinds[piece], t)]
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------------- one slot
@@ -391,7 +447,7 @@ def resolve_slot(state: State, moves: Sequence[Move | None], log: list[dict[str,
         if src < 0:
             status[side] = VOID
             continue
-        mid = middle_of(size, kind_of(piece), src, dst)
+        mid = middle_of(size, state.kinds[piece], src, dst)
         if mid is None:                       # cannot happen for a validated plan; treated as spent rather than trusted
             status[side] = VOID
             continue
@@ -484,7 +540,7 @@ def maximum_core_points(state: State, side: int) -> int:
     Ignoring enemies, distance and mandatory movement can overestimate, never falsely rule out five.
     Capacity is derived from the rules so additional pieces cannot all occupy the one centre.
     """
-    values = sorted((VALUE[kind_of(p)] for p in state.alive(side)), reverse=True)
+    values = sorted((VALUE[state.kinds[p]] for p in state.alive(side)), reverse=True)
     return sum(v * m for v, m in zip(values, scoring_multipliers(state.rules)))
 
 
@@ -636,7 +692,7 @@ def resolve_turn(state: State, plans: Sequence[Sequence[Move]], *, start_slot: i
 
 
 def tiles_view(state: State) -> list[dict[str, Any]]:
-    return [{"id": piece_id(p), "side": owner_of(p), "kind": KIND_NAMES[kind_of(p)], "tile": state.pos[p]} for p in range(2 * PIECES_PER_SIDE)]
+    return [{"id": piece_id(p), "side": owner_of(p), "kind": KIND_NAMES[state.kinds[p]], "tile": state.pos[p]} for p in range(2 * PIECES_PER_SIDE)]
 
 
 def parse_plan(state: State, side: int, raw: Any) -> list[Move]:
@@ -674,14 +730,15 @@ def deployment_zone(rules: Rules, side: int) -> tuple[int, ...]:
     return tuple(rules.home_rows[side] * rules.size + rules.offset + col for col in range(PIECES_PER_SIDE))
 
 
-def formation_tiles(rules: Rules, side: int, key: str = "classic") -> list[int]:
+def formation_tiles(rules: Rules, side: int, key: str = "classic", scouts: int = CLASSIC_SCOUTS) -> list[int]:
+    """The home-rank tile of each of a side's nine pieces (by identifier) in predefined formation ``key`` for an army of ``scouts`` Scouts."""
     if key not in FORMATION_NAMES[:-1]:
         raise RuleError("formation", "Choose a predefined formation or provide a custom deployment.")
-    pattern = FORMATION_PATTERNS[FORMATION_NAMES.index(key)]
+    pattern = formation_pattern(key, scouts)
     available = {kind: [i for i, k in enumerate(pattern) if k == kind] for kind in (SCOUT, WARDEN, STRATEGOS)}
     zone = deployment_zone(rules, side)
     # Reflect non-Classic patterns for the opposite side, so local left/right is consistent.
-    columns = [available[kind].pop(0) for kind in LINEUP]
+    columns = [available[kind].pop(0) for kind in army_kinds(scouts)]
     return [zone[8 - col if side == 1 and key != "classic" else col] for col in columns]
 
 
@@ -689,7 +746,7 @@ def validate_formation(rules: Rules, side: int, tiles: Sequence[int]) -> list[in
     zone = set(deployment_zone(rules, side))
     if (not isinstance(tiles, (list, tuple)) or len(tiles) != PIECES_PER_SIDE or any(type(t) is not int for t in tiles)
             or len(set(tiles)) != PIECES_PER_SIDE or set(tiles) != zone):
-        raise RuleError("formation", "Deploy all six Scouts, two Wardens and one Strategos on distinct tiles of the centred nine-tile home rank.")
+        raise RuleError("formation", "Deploy all nine pieces on distinct tiles of the centred nine-tile home rank.")
     return list(tiles)
 
 
@@ -702,7 +759,7 @@ def parse_formation(rules: Rules, side: int, raw: Any) -> list[int]:
         if not isinstance(item, dict):
             raise RuleError("formation", "Every deployment entry names an existing piece and a tile.")
         if set(item) - {"piece", "to"}:
-            raise RuleError("formation", "Deployment entries contain only 'piece' and 'to'; piece types are fixed by their identifiers.")
+            raise RuleError("formation", "Deployment entries contain only 'piece' and 'to'; piece types are fixed by the army and the identifiers.")
         p = piece_from_id(item.get("piece"))
         to = item.get("to")
         if owner_of(p) != side or p in seen or not isinstance(to, (list, tuple)) or len(to) != 2 or any(type(t) is not int for t in to):
@@ -715,15 +772,18 @@ def parse_formation(rules: Rules, side: int, raw: Any) -> list[int]:
 
 
 def formation_view(rules: Rules, side: int, tiles: Sequence[int]) -> list[dict[str, Any]]:
+    """A deployment as plan-shaped entries (piece identifier and ``[row, column]``); which piece is what follows from the army."""
     return plan_view(rules.size, [(side * PIECES_PER_SIDE + i, tile) for i, tile in enumerate(validate_formation(rules, side, tiles))])
 
 
-def identify_formation(rules: Rules, side: int, tiles: Sequence[int]) -> str:
+def identify_formation(rules: Rules, side: int, tiles: Sequence[int], scouts: int = CLASSIC_SCOUTS) -> str:
     # Scout and Warden labels do not change an arrangement's strategic identity.
+    kinds = army_kinds(scouts)
+
     def signature(values: Sequence[int]) -> tuple[tuple[int, int], ...]:
-        return tuple(sorted((tile, LINEUP[i]) for i, tile in enumerate(values)))
+        return tuple(sorted((tile, kinds[i]) for i, tile in enumerate(values)))
     for key in FORMATION_NAMES[:-1]:
-        if signature(tiles) == signature(formation_tiles(rules, side, key)):
+        if signature(tiles) == signature(formation_tiles(rules, side, key, scouts)):
             return key
     return "custom"
 
@@ -749,5 +809,6 @@ def plan_complexity(state: State, side: int) -> dict[str, Any]:
                 by_length[k + 1] = by_length.get(k + 1, 0) + count * placements
     return {"individualOrders": sum(degrees), "movementOnlyPlans": plain, "delayPlans": delayed, "legalPlans": plain + delayed,
             "bySlots": by_length, "movementRange": [low, high], "predefinedFormationPairs": 25,
-            "customPhysicalFormationsPerSide": math.factorial(9) // (math.factorial(6) * math.factorial(2)),
+            "armiesPerSide": len(ARMY_SCOUTS),
+            "customPhysicalFormationsByScouts": {n: math.factorial(9) // (math.factorial(n) * math.factorial(8 - n)) for n in ARMY_SCOUTS},
             "interpretation": "Exact submitted plans; cancelled, blocked and eliminated-piece orders remain legal submissions. Not distinct successors."}

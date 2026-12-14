@@ -27,7 +27,7 @@ def put(state: State, piece: str, r: int, c: int) -> int:
 class Setup(unittest.TestCase):
     def test_lineup_and_values(self) -> None:
         s = State.initial(Rules())
-        row0 = [R.KIND_NAMES[R.kind_of(s.cell[T(0, c)])] for c in range(9)]
+        row0 = [R.KIND_NAMES[R.kind_of(s.cell[T(0, c)], R.CLASSIC_SCOUTS)] for c in range(9)]
         self.assertEqual(row0, ["scout"] * 3 + ["warden", "strategos", "warden"] + ["scout"] * 3)
         self.assertEqual([s.material(0), s.material(1)], [6 + 4 + 3] * 2)
         self.assertEqual(s.pos[R.strategos_of(0)], T(0, 4))

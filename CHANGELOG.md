@@ -1,5 +1,18 @@
 # Changelog
 
+## 3.2.0 — Armies, play again, and the SLAI loops (learning, predicting, adapting, control, evaluation)
+
+Rules **v4**. Learned opponent models, learner checkpoints and caches of 3.1 are not reused (the rule fingerprint changed); games saved by 3.1 continue as Classic armies.
+
+- **Armies.** Each side privately chooses 2–7 Scouts (the rest Wardens, one Strategos) with its formation; Classic (6/2/1) is unchanged. Piece identifiers are unchanged. New rule checks, deployment privacy, storage (`chronos.formation.v2`; v1 reads as Classic), routes (`scouts` in the deployment and save bodies; the formation catalogue is keyed by army) and an army picker in the deployment panel.
+- **Play again.** The game-over dialog offers *Play again* (same mode, seat, level, size, slots and delays) and *Play again, swap sides*, besides *New game*. The last army you used is pre-selected.
+- **Learning.** The SLAI player chooses its army and formation as a bandit over 30 arms from its own results against each kind of opponent and rule configuration (prior: a one-turn heuristic matrix, discounted for non-Classic armies; plus an upper-confidence bonus). Learner schema v4 (47 features: army shares, change pressure, calibration). Headless batches take `--armies`.
+- **Predicting.** A new `prediction` stage: the real Prediction Agent forecasts each seat's points margin two turns ahead as an advisory *shadow*, reconciles it with the outcome, and reports its error against "nothing changes". It never steers a move.
+- **Adapting.** The opponent model detects a change of habit (CUSUM on surprise) and lets old evidence go; its forecast is calibrated online. Schema `chronos.opponent.v4`.
+- **Control.** A native integral controller (`control.py`) keeps the search inside its time box by scaling effort, with anti-windup and a floor; off for seeded (repeatable) play.
+- **Evaluation.** Forecasts and the controller's benefit are re-checked from raw cases by the Evaluation Agent (`independent_comparison`) when it is available, and reported as *not checked* otherwise.
+- **Benchmarks.** `benchmarks --armies` (round robin of all armies) and `benchmarks --governor` (fixed versus governed search, paired). Results in `docs/army-screen.json` and `docs/governor-study.json`; read the limits in `docs/SLAI.md`.
+
 ## 3.1.0 — Strategic setup and temporal plans
 
 - Added five distinct predefined opening formations and a portable Custom editor
