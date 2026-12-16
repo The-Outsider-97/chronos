@@ -64,7 +64,7 @@ export class BoardModel {
             for (const mv of slot.moves) {
                 if (mv.outcome === "delay")
                     continue;
-                const from = mv.from ?? frames[k]?.[pieceIndex(mv.piece)] ?? -1;
+                const from = mv.from ?? frames[k]?.[pieceIndex(mv.piece, app.match?.rules.capacity ?? 9)] ?? -1;
                 if (from < 0)
                     continue;
                 out.push({ side: mv.side, from, to: mv.to, slot: k, outcome: mv.outcome, state: k + 1 === upto && app.playback ? "now" : k < upto ? "done" : "planned" });
@@ -75,7 +75,7 @@ export class BoardModel {
     // ------------------------------------------------------------------------------------------------------------------------------------ interaction
     mine(piece) { return !!piece && this.app.viewer !== null && piece.side === this.app.viewer; }
     selectedPiece() { return this.app.selected ? [...this.tiles.values()].find((p) => p.id === this.app.selected) : undefined; }
-    /** The tiles the selected piece can be sent to, each with the tile a two-step move crosses (or null). */
+    /** The tiles the selected piece can be sent to, each with the tiles a longer move crosses (empty for a one-tile move). */
     reachSet() {
         const sel = this.selectedPiece();
         const out = new Map();
@@ -83,11 +83,11 @@ export class BoardModel {
             return out;
         if (this.app.canDeploy) {
             for (const tile of this.app.formationCatalog?.zone ?? [])
-                out.set(tile, null);
+                out.set(tile, []);
             return out;
         }
         for (const r of reachOf(this.app.size, sel.kind, sel.tile))
-            out.set(r.to, r.across);
+            out.set(r.to, r.crossed);
         return out;
     }
     droppable(tile) { return this.app.canInteract && this.reachSet().has(tile); }
@@ -158,15 +158,15 @@ export class BoardModel {
             }
             return m;
         };
-        const reach = app.canDeploy ? new Map((app.formationCatalog?.zone ?? []).map((tile) => [tile, null])) : app.canPlan ? this.reachSet() : new Map();
-        for (const [tile, across] of reach) {
+        const reach = app.canDeploy ? new Map((app.formationCatalog?.zone ?? []).map((tile) => [tile, []])) : app.canPlan ? this.reachSet() : new Map();
+        for (const [tile, crossed] of reach) {
             const occupant = this.tiles.get(tile);
             const enemy = !!occupant && app.viewer !== null && occupant.side !== app.viewer;
             const m = at(tile);
             m.reach = true;
             m.enemy = enemy;
             m.friend = !!occupant && !enemy;
-            m.far = across !== null && across !== undefined;
+            m.far = crossed.length > 0;
         }
         if (app.canPlan)
             app.draft.moves.forEach((mv, i) => { if (mv.action !== "delay")

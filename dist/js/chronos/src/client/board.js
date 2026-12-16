@@ -2,8 +2,8 @@
  *  The person always sits at the bottom: playing Player 1 turns the board half a turn. What is shown and what a click does live in ``board-model.ts``, which the 3D
  *  board shares; nothing here decides anything, and the server re-checks every plan. */
 import { h, s } from "../../../tools/web/src/dom.js";
-import { KIND_SYMBOL, coreModifier, indexOf, tileOf, viewFlip } from "./logic.js";
-const COLS = "ABCDEFGHIJKLM";
+import { KINDS, KIND_SYMBOL, coreModifier, indexOf, tileOf, viewFlip } from "./logic.js";
+const COLS = "ABCDEFGHIJKLMNO";
 export class Board {
     app;
     model;
@@ -61,7 +61,9 @@ export class Board {
             for (let c = 0; c < size; c++) {
                 const tile = this.fromDisplay(r, c);
                 const mod = coreModifier(size, tile);
-                const home = tileOf(size, tile).row === 0 ? " home-0" : tileOf(size, tile).row === size - 1 ? " home-1" : "";
+                const homeRow = tileOf(size, tile).row;
+                const rows = this.app.match?.rules.deploymentRows ?? 1;
+                const home = homeRow < rows ? " home-0" : homeRow >= size - rows ? " home-1" : "";
                 const cell = h("button", {
                     class: `cell${(r + c) % 2 ? " alt" : ""}${mod ? " core" : ""}${mod === 2 ? " centre" : ""}${home}`, type: "button", tabIndex: -1,
                     attrs: { role: "gridcell" }, data: { tile: String(tile) },
@@ -178,6 +180,14 @@ export class Board {
                 const { row, col } = this.display(piece.tile);
                 el.style.setProperty("--r", String(row));
                 el.style.setProperty("--c", String(col));
+            }
+            if (el.dataset["kind"] !== piece.kind) { // an army being chosen changes what a piece is
+                el.classList.remove(...KINDS);
+                el.classList.add(piece.kind);
+                el.dataset["kind"] = piece.kind;
+                const dot = el.querySelector(".dot");
+                if (dot)
+                    dot.textContent = KIND_SYMBOL[piece.kind];
             }
             const own = app.viewer !== null && piece.side === app.viewer;
             const planned = own && app.canPlan && app.draft.has(piece.id);

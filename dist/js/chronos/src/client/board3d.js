@@ -8,7 +8,7 @@ import { FOV as _FOV, HOME, boardRay, clampView, frameFor, hitCylinder, hitSurfa
 import { Scene3D } from "./scene3d.js";
 import { KIND_SYMBOL, indexOf, tileOf, tileName, viewFlip } from "./logic.js";
 void _FOV;
-const COLS = "ABCDEFGHIJKLM";
+const COLS = "ABCDEFGHIJKLMNO";
 const LOOKS = {
     dark: { sky: [0.34, 0.37, 0.46], ground: [0.12, 0.13, 0.17], key: 0.78, keyDir: [-0.35, -0.45, 0.82], spec: 0.55 },
     rulebook: { sky: [0.46, 0.48, 0.52], ground: [0.22, 0.22, 0.24], key: 0.62, keyDir: [-0.35, -0.45, 0.82], spec: 0.35 },
