@@ -2,13 +2,15 @@ import { KIND_LABEL, OTHER, coreModifier, indexOf, pieceIndex, piecesFrom, reach
 export class BoardModel {
     app;
     tiles = new Map();
+    unhook = new AbortController();
     constructor(app) {
         this.app = app;
         document.addEventListener("keydown", (event) => { if (event.key === "Escape" && this.app.selected) {
             this.app.selected = null;
             this.app.changed();
-        } });
+        } }, { signal: this.unhook.signal });
     }
+    dispose() { this.unhook.abort(); }
     // ------------------------------------------------------------------------------------------------------------------------------------ what is shown
     /** Positions on screen: a turn being played back, a past turn being reviewed, or the live board. */
     shownPieces() {
@@ -45,11 +47,12 @@ export class BoardModel {
         const size = m.rules.size;
         const out = [];
         const toTile = (mv) => indexOf(size, mv.to[0], mv.to[1]);
-        if (app.canPlan && app.viewer !== null) {
+        const locked = app.reviewing === null && !app.playback ? app.lockedPlan : null;
+        if ((app.canPlan || locked) && app.viewer !== null) {
             const own = m.board.pieces;
-            app.draft.moves.forEach((mv, i) => { const p = own.find((q) => q.id === mv.piece); if (p)
+            (locked ?? app.draft.moves).forEach((mv, i) => { const p = own.find((q) => q.id === mv.piece); if (p)
                 out.push({ side: app.viewer, from: p.tile, to: toTile(mv), slot: i, state: "planned" }); });
-            if (app.advice && app.prefBool("show_reasoning") && app.draft.length === 0) {
+            if (app.canPlan && app.advice && app.prefBool("show_reasoning") && app.draft.length === 0) {
                 app.advice.plan.forEach((mv, i) => { const p = own.find((q) => q.id === mv.piece); if (p)
                     out.push({ side: app.viewer, from: p.tile, to: toTile(mv), slot: i, state: "revealed" }); });
             }
@@ -192,7 +195,7 @@ export class BoardModel {
         const occupant = this.tiles.get(tile);
         const words = [tileName(app.size, tile), mod === 2 ? "centre of the core, worth double" : mod === 1 ? "core" : ""];
         if (occupant)
-            words.push(`${app.viewer !== null && occupant.side === app.viewer ? "your" : "enemy"} ${KIND_LABEL[occupant.kind]} ${occupant.id}`);
+            words.push(`${app.viewer === null ? `Player ${occupant.side + 1}'s` : occupant.side === app.viewer ? "your" : "enemy"} ${KIND_LABEL[occupant.kind]} ${occupant.id}`);
         if (marks?.dest)
             words.push(`planned move ${marks.dest}`);
         if (marks?.reach)

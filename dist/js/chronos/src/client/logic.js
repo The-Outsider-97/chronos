@@ -26,9 +26,20 @@ export function scoreText(kind) {
     const v = SCORE_VALUE[kind];
     return v === 0 ? "Worth 2 as material, but 0 core points and no centre multiplier: it blocks and contests the core without scoring it." : `On the core it scores ${v} (${v * 2} on the centre).`;
 }
-/** Whether the board is turned half a turn so that the person's own pieces are at the bottom (near edge). Player 1 starts on row 0, the top of the unturned board,
- *  so a person playing Player 1 sees it turned; Player 2, and anyone watching, sees it as drawn in the rulebook (Player 1 on top). */
-export const viewFlip = (viewer) => viewer === 0;
+export const viewTurn = (viewer, shared = false) => shared ? 1 : viewer === 0 ? 2 : 0;
+/** Where a tile is drawn (row 0 at the top) on a board turned ``turn`` quarter turns, and back. */
+export function toDisplay(size, turn, row, col) {
+    const n = size - 1;
+    return turn === 0 ? { row, col } : turn === 1 ? { row: n - col, col: row } : turn === 2 ? { row: n - row, col: n - col } : { row: col, col: n - row };
+}
+export const fromDisplay = (size, turn, row, col) => toDisplay(size, ((4 - turn) % 4), row, col);
+/** The coordinates written along an edge of the board as it is drawn: letters where columns run along it, numbers where rows do. */
+export function edgeLabels(size, turn, edge) {
+    return Array.from({ length: size }, (_, k) => {
+        const t = edge === "col" ? fromDisplay(size, turn, 0, k) : fromDisplay(size, turn, k, 0);
+        return (turn % 2 === 0) === (edge === "col") ? COLS[t.col] ?? "" : String(t.row + 1);
+    });
+}
 export const tileOf = (size, index) => ({ row: Math.floor(index / size), col: index % size });
 export const indexOf = (size, row, col) => row * size + col;
 export const inside = (size, row, col) => row >= 0 && col >= 0 && row < size && col < size;
@@ -240,7 +251,7 @@ const REASON_TEXT = {
     strategos: () => "the Strategos was eliminated", core: (t) => (t ? `held the core with ${t} or more points` : "held the core with at least the target number of points"),
     tiebreak_centre: (t) => `both reached ${t ? `${t} points` : "the target"}: the centre decided`,
     tiebreak_fewest: (t) => `both reached ${t ? `${t} points` : "the target"}: fewer pieces used decided`, sudden_death: () => "Sudden Death", turn_limit: () => "turn limit, decided on core points, centre, then material",
-    resigned: () => "the other side resigned", annihilation: () => "the other side has no pieces left", wipeout: () => "no pieces left on either side",
+    resigned: () => "the other side resigned", timeout: () => "the other side ran out of time", abandoned: () => "the other side left the match", terminated: () => "the host ended the match", annihilation: () => "the other side has no pieces left", wipeout: () => "no pieces left on either side",
     mutual_stop: () => "both Strategoi fell and both chose to stop", mutual_concede: () => "both Strategoi fell and the other side stopped", mutual_strategos: () => "both Strategoi fell in the same slot",
 };
 export function reasonText(reason, winPoints) {

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { PlanDraft, applySlot, coreModifier, describeMove, pieceId, pieceIndex, planProblem, reachOf, replay, tileName, tileOf, viewFlip } from "../src/client/logic.js";
+import { PlanDraft, applySlot, coreModifier, describeMove, pieceId, pieceIndex, planProblem, reachOf, replay, tileName, tileOf, viewTurn } from "../src/client/logic.js";
 import type { TurnRecord } from "../src/client/types.js";
 
 const names = (size: number, kind: "scout" | "warden" | "strategos" | "cavalry", row: number, col: number): string[] => reachOf(size, kind, row * size + col).map((r) => tileName(size, r.to)).sort();
@@ -123,8 +123,8 @@ describe("turns recorded by the real rules engine", () => {
 
 describe("the board turned for the person", () => {
   it("seats the person at the near edge: Player 1 (home row 0) turns the board, Player 2 does not, a watcher sees it unturned", () => {
-    assert.equal(viewFlip(0), true);
-    assert.equal(viewFlip(1), false);
-    assert.equal(viewFlip(null), false);
+    assert.equal(viewTurn(0), 2);
+    assert.equal(viewTurn(1), 0);
+    assert.equal(viewTurn(null), 0);
   });
 });

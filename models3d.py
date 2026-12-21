@@ -78,7 +78,7 @@ MATERIALS: dict[str, dict[str, dict[str, Any]]] = {
     "dark": {
         "tile": _mat("#121417", .6), "tile_alt": _mat("#171a1e", .6), "home": _mat("#10141a", .6), "core": _mat("#102029", .5), "core_alt": _mat("#13262f", .5),
         "centre": _mat("#123a52", .4, 0.0, "#2aa8e0", .22), "grout": _mat("#07080a", .9), "frame": _mat("#1d2026", .45, .3),
-        "strip_0": _mat("#0a8fd0", .4, 0.0, "#2aa8e0", .9), "strip_1": _mat("#d8201f", .4, 0.0, "#ff4b49", .9),
+        "strip_0": _mat("#0a8fd0", .4, 0.0, "#2aa8e0", .9), "strip_1": _mat("#d4d4d4", .4, 0.0, "#ffffff", .9),
         "piece_body": _mat("#15181b", .3, .2), "ring_0": _mat("#2a9fd6", .4, 0.0, "#2a9fd6", .8), "ring_1": _mat("#f0f0f0", .4, 0.0, "#ffffff", .5),
         "ring_strategos": _mat("#e0b020", .35, .3, "#e0b020", .8),
         "dish_0": _mat("#0a79b0", .3, 0.0, "#0a79b0", .35), "dish_1": _mat("#d4d4d4", .3, 0.0, "#d4d4d4", .25), "hole": _mat("#000000", .9),
@@ -258,7 +258,7 @@ def add_board(doc, size: int, style: str, *, parent: str | None = None, key: str
             name = tile_name(col, row)
             tid = doc.add_box(width=side, depth=side, height=TILE_H, center=(x, y, PLATE_H + TILE_H / 2), parent=root, name=name, material=mats[material], object_id=uid(key, "tile", name))
             doc.attach_semantics(tid, {"role": "tile", "tile": name, "row": row, "col": col, "class": cls, "index": row * size + col}, namespace="chronos")
-    if style == "dark":                                   # glowing lines along the outer edge of each home row: blue for Player 1 (far), red for Player 2 (near)
+    if style == "dark":                                   # glowing lines along the outer edge of each home row: blue for Player 1 (far), white for Player 2 (near)
         for n, sign, mat in ((0, 1, "strip_0"), (1, -1, "strip_1")):
             doc.add_box(width=span - TILE_GAP, depth=1.4, height=0.6, center=(0, sign * (half - 1.5), TILE_TOP + 0.3), parent=root, name=f"Home edge {n + 1}",
                         material=mats[mat], object_id=uid(key, "edge", n))

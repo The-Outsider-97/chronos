@@ -1,5 +1,17 @@
 # Changelog
 
+## 3.4.0 — Multiplayer on the local network, player colours, and the turned host board
+
+The rules (v5), saved games and learned models are unchanged; the database gains a `rooms` table. Details, limits and evidence: [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md).
+
+- **Hosting.** A *Multiplayer* dialog with every match setting, seats for players, SLAI or scripted opponents, optional time limits and explicit policies for lateness and absence; a lobby with a PIN, address, QR code and network check; approval, seating, pause, forfeit, rematch and recovery after an interruption.
+- **Joining** in any modern browser on the network, by address or QR code. A player's page is the same board, timeline and formation editor, laid out for phones and tablets.
+- **Secrecy and security.** A second server with its own routes on one network address, open only while a room is; answers filtered per recipient; seats bound to an HttpOnly session; idempotent, turn-bound commands; rate limits. The administrative server stays on 127.0.0.1.
+- **Player colours** come from one definition (`colors.ts`) for names, scores, timeline, log, arrows, home edges and victory: Player 1 blue, Player 2 white (previously red in several places, also in the 3D board). Player 1's marks are round and Player 2's square.
+- **Board orientation** is one presentation transform for 2D, 3D, labels, picking and keyboard; the shared screen shows Player 1 on the left.
+- **Dragging** uses pointer events, so it works with a finger. 3D has zoom buttons.
+- **Fixed on the way.** A redraw between pressing and releasing a button could swallow the click; redrawing no longer takes the keyboard focus; the two-rank home area of 15 × 15 is outlined at its outer edge only; the browser test matches the current interface again and covers 15 × 15.
+
 ## 3.3.0 — The 15 × 15 board, full-size armies, and the optional Cavalry
 
 Rules **v5**. Games saved under v2, v3 and v4 keep their rules, fingerprints and replays exactly; learned opponent models, learner checkpoints and caches of 3.2 are not reused (the rule fingerprint changed). Full details and evidence: [docs/CAVALRY_AND_BOARDS.md](docs/CAVALRY_AND_BOARDS.md).

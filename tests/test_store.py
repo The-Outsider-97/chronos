@@ -1,6 +1,7 @@
 """Saving games, the scoreboard, the opponent models and backups."""
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,7 +10,8 @@ from applications.chronos import rules as R
 from applications.chronos.match import Match, seats_for
 from applications.chronos.npc import Npc
 from applications.chronos.rules import Rules
-from applications.chronos.store import Store, seat_key
+from applications.chronos.store import MIGRATIONS, Store, seat_key
+from applications.tools.database import Database
 
 
 def finished_game(mode: str, seed: int) -> Match:
@@ -37,6 +39,22 @@ class StoreTests(unittest.TestCase):
             self.assertEqual(back.to_json(), m.to_json())
             self.assertEqual([r["id"] for r in store.recent()], [m.id])
             self.assertIsNone(store.latest_unfinished())
+            store.close()
+
+    def test_a_database_from_before_multiplayer_is_upgraded_with_its_games(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            m = finished_game("player-npc", 5)
+            doc = {k: v for k, v in m.to_json().items() if k not in ("hosted", "forfeit")}
+            old = Database(Path(d) / "chronos.sqlite3", MIGRATIONS[:3], backups_dir=Path(d) / "backups")
+            old.execute("INSERT INTO matches (id, mode, seat0, seat1, created, updated, phase, winner, reason, turns, size, points0, points1, doc) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (m.id, m.mode, "player", "npc:veteran", 1.0, 2.0, m.phase, m.outcome.winner, m.outcome.reason, len(m.history), 9, 0, 0, json.dumps(doc)))
+            old.close()
+            store = Store(Path(d))
+            back = store.load_match(m.id)
+            self.assertEqual(back.history, m.history)
+            self.assertFalse(back.hosted)
+            self.assertEqual([r["id"] for r in store.recent()], [m.id])
+            self.assertEqual(store.open_rooms(), [])
             store.close()
 
     def test_an_unfinished_game_is_found_again(self) -> None:

@@ -341,7 +341,7 @@ class SlaiBrain:
     def _shadow_forecast(self, match: Match, record: dict[str, Any]) -> None:
         """Reconcile the margin forecasts this turn answers and issue the next one. Advisory: nothing here reaches a decision."""
         points = record.get("points")
-        if not points or record.get("note") == "resigned":
+        if not points or record.get("note") in ("resigned", "forfeit"):
             return
         for side in (0, 1):
             if match.kind(side) != "slai":

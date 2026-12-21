@@ -5,16 +5,18 @@ export type Side = 0 | 1;
 export type Kind = "scout" | "warden" | "strategos" | "cavalry";
 export type SeatKind = "player" | "npc" | "slai";
 export type ModeKey = "player-slai" | "npc-slai" | "player-npc" | "slai-slai";
+/** Hosted matches add the match of two people; the local game never has it. */
+export type MatchMode = ModeKey | "player-player";
 export type Phase = "deployment" | "planning" | "choice" | "over";
 export type Learning = "off" | "evaluate" | "train";
 
-export interface Seat { kind: SeatKind; level?: string }
+export interface Seat { kind: SeatKind; level?: string; name?: string }
 export interface Piece { id: string; side: Side; kind: Kind; tile: number }
 export interface Required { min: number; max: number; slots?: number; maxDelays?: number }
 export interface BoardView {
   size: number; turn: number; suddenDeath: boolean; strategoiGone: boolean;
   points: [number, number]; pieces: Piece[]; centreHolder: Side | null;
-  scoringPotential?: [number, number]; alternativeVictory?: boolean;
+  scoringPotential?: [number, number] | null; alternativeVictory?: boolean;
 }
 export interface Outcome { kind: "win" | "draw" | "mutual"; winner: Side | null; reason: string; detail: string }
 
@@ -68,16 +70,18 @@ export interface Decision { turn: number; side: number; kind: "slai" | "npc" | "
 export interface LearningOutcome { status?: string; head?: { updated?: boolean; skip_reason?: string | null } & Record<string, unknown>; [key: string]: unknown }
 
 export interface MatchView {
-  id: string; mode: ModeKey; modeLabel: string; seats: [Seat, Seat]; seed: number | null; phase: Phase;
+  id: string; mode: MatchMode; modeLabel: string; seats: [Seat, Seat]; seed: number | null; phase: Phase;
   rules: { size: number; movesPerTurn: number; winPoints: number; maxTurns: number; tacticalDelays?: boolean; maxDelays?: number; capacity?: number; deploymentRows?: number; cavalry?: boolean };
   deployment?: { confirmed: [boolean, boolean]; formations: string[] | null; armies?: Array<[number, number]> | null };
   initialPosition?: number[] | null;
   board: BoardView; planned: [boolean, boolean]; needsChoice: [boolean, boolean]; required: [Required, Required];
   outcome: Outcome | null; history: TurnRecord[]; historyFrom: number; turns: number; viewer: Side | null;
   decisions: Decision[]; log: string[]; current: boolean;
+  /** In a multiplayer match: the sides whose pieces this recipient may not see yet, and their own plan once it is locked in. */
+  concealed?: Side[]; ownPlan?: PlanMove[] | null;
 }
 export interface MatchSummary {
-  id: string; mode: ModeKey; modeLabel: string; seats: [Seat, Seat]; turns: number; phase: Phase; winner: Side | null; reason: string | null;
+  id: string; mode: MatchMode; modeLabel: string; seats: [Seat, Seat]; turns: number; phase: Phase; winner: Side | null; reason: string | null;
   points: [number, number]; pieces: [number, number]; created: number; size: number;
 }
 export interface ScoreGroup { matchup: string; a: string; b: string; games: number; winsA: number; winsB: number; draws: number; avgTurns: number; reasons: Record<string, number> }
@@ -132,3 +136,46 @@ export interface Bootstrap {
 export interface Board { size: number; capacity: number; rows: number; cavalry: boolean }
 export interface Played { match: MatchView; turnsPlayed: number }
 export interface Advice { plan: PlanMove[]; explanation: Explanation }
+
+// ------------------------------------------------------------------------------------------------------------------------------------ multiplayer (multiplayer.py, lan.py)
+export type Stage = "lobby" | "deployment" | "planning" | "resolving" | "playback" | "choice" | "complete" | "closed";
+export interface SeatConfig { kind: SeatKind; level?: string }
+export interface RoomConfig {
+  rules: { size: number; movesPerTurn: number; tacticalDelays: boolean; cavalry: boolean; winPoints: number; maxTurns: number };
+  seats: [SeatConfig, SeatConfig];
+  /** Seconds, 0 for no limit. */
+  timers: { deployment: number; planning: number; choice: number };
+  onTimeout: "wait" | "assist" | "forfeit"; graceSeconds: number; onDisconnect: "pause" | "forfeit" | "takeover"; spectators: boolean; advice: boolean;
+}
+export interface SeatView extends SeatConfig { name: string | null; taken: boolean; ready: boolean; connected: boolean; autopilot: boolean; committed: boolean }
+export interface RoomView {
+  stage: Stage; number: number; config: RoomConfig; seats: [SeatView, SeatView]; spectators: number; paused: { reason: string; since: number } | null;
+  /** Server time in milliseconds. */
+  deadline: number | null; pin: string; pinExpires: number;
+}
+export interface TableEvent {
+  id: number; type: string; at: number; who?: string; name?: string; role?: string; seat?: Side | null; seats?: Side[]; stage?: string; turn?: number; reason?: string; policy?: string;
+  ready?: boolean; on?: boolean; why?: string; how?: string; swap?: boolean; number?: number; attempts?: number;
+}
+export interface You { id: string; name: string; role: "player" | "spectator"; status: "waiting" | "admitted" | "rejected"; seat: Side | null; ready: boolean }
+export interface Person { id: string; name: string; role: "player" | "spectator"; status: "waiting" | "admitted"; seat: Side | null; ready: boolean; connected: boolean; joined: number }
+export interface NetworkAddress { address: string; interface: string; kind: "wired" | "wireless" | "virtual"; default: boolean; linkLocal: boolean }
+export interface NetworkView {
+  addresses: NetworkAddress[]; open: boolean; url: string | null; address?: string; port?: number; encrypted?: boolean; localUrl?: string | null;
+  /** Whether the address answered this computer's own check (null while it runs), and how many other devices have reached it. */
+  answers?: boolean | null; visitors?: number; stillThere?: boolean;
+}
+export interface Admin { id: string; admissionClosed: boolean; unsaved: string | null; network: NetworkView | null; qr: string[] | null; absent: Side[]; thinking: Side[]; people: Person[] }
+/** One answer of the table: everything this recipient may know, consistent as of ``cursor``. */
+export interface SyncAnswer {
+  schema: string; serverTime: number; cursor: number; unchanged?: boolean; closed?: boolean; you?: You | null; resync?: boolean; room?: RoomView;
+  match?: (Omit<MatchView, "decisions" | "current">) | null; events?: TableEvent[]; admin?: Admin;
+}
+export interface Overview {
+  rooms: Array<{ id: string; stage: Stage; size: number; pin: string; names: string[] }>;
+  recoverable: Array<{ id: string; updated: number; stage: string | null; size: number | null; names: string[] }>;
+  roomsMax: number; network: NetworkView | null; defaults: RoomConfig; policies: { onTimeout: string[]; onDisconnect: string[] };
+}
+/** What a player's device needs to draw the game (``public_boot``): no settings, folders or saved games of the host. */
+export type PublicBoot = Pick<Bootstrap, "npcLevels" | "sizes" | "styles" | "boards" | "rules" | "models"> & { app: { name: string; version: string } };
+export interface Hello { contract: string; app: { name: string; version: string }; joined: boolean; boot: PublicBoot | null }

@@ -1,4 +1,5 @@
 /** The client's state and what can be done to it. Components (board, timeline, panels, dialogs) read it and call these methods; nothing else talks to the server.
+ *  This is the game on this computer; ``table.ts`` extends it for a multiplayer match (the same state and board, other sources and other rights).
  *  The server is the authority on the game: this keeps what it sent, plays resolved turns back slot by slot, and never holds a plan that is not the person's own. */
 import { toast } from "../../../tools/web/src/ui.js";
 import { api, ApiError, type NewGame } from "./api.js";
@@ -36,19 +37,23 @@ export class App {
   tab: Tab = "slai";
   autoplay = false;
   sidebarHidden = false;
-  private queue: TurnRecord[] = [];
+  protected queue: TurnRecord[] = [];
   private timer: number | undefined;
   private idle: Array<() => void> = [];
   private listeners = new Set<() => void>();
-  private gameOverShownFor: string | null = null;
+  protected gameOverShownFor: string | null = null;
   onChoiceNeeded: () => void = () => undefined;
   onGameOver: () => void = () => undefined;
+  /** Opens the multiplayer dialog (set by the page of the local game). */
+  onMultiplayer: () => void = () => undefined;
 
   // ---------------------------------------------------------------------------------------------------------------------------- change notification
   subscribe(fn: () => void): () => void { this.listeners.add(fn); return () => { this.listeners.delete(fn); }; }
   changed(): void { for (const fn of [...this.listeners]) fn(); }
 
   // ---------------------------------------------------------------------------------------------------------------------------- derived
+  /** Whether this is the shared screen of a hosted match (its board is turned a quarter: Player 1 on the left). */
+  get shared(): boolean { return false; }
   get viewer(): Side | null { return this.match?.viewer ?? null; }
   get size(): number { return this.match?.rules.size ?? this.prefs.size; }
   get human(): boolean { return this.viewer !== null; }
@@ -58,6 +63,10 @@ export class App {
   get myPlanSent(): boolean { return this.viewer !== null && !!this.match?.planned[this.viewer]; }
   get canPlan(): boolean { return this.planning && !this.busy && !this.playing && !this.myPlanSent && this.reviewing === null; }
   get canDeploy(): boolean { return this.match?.phase === "deployment" && this.viewer !== null && !this.busy && !this.match.deployment?.confirmed[this.viewer]; }
+  /** Whether the secret continue / stop decision is this person's to make now. */
+  get canChoose(): boolean { return this.match?.phase === "choice" && this.viewer !== null && this.match.needsChoice[this.viewer] && !this.busy && !this.playing; }
+  /** The person's own plan once it is locked in and the turn is still to be played (only their own device has it). */
+  get lockedPlan(): PlanMove[] | null { return null; }
   get canInteract(): boolean { return this.canPlan || this.canDeploy; }
   get deploymentProblem(): string | null {
     return this.viewer === null || !this.formationCatalog ? "Loading the deployment editor…" : formationProblem(this.formationPieces, this.formationCatalog.zone, this.size, this.viewer);
@@ -101,13 +110,13 @@ export class App {
     this.match = match;
     this.history = match.history.slice();
     this.decisions = match.decisions.slice();
-    this.draft = new PlanDraft(match.rules.size, match.rules.movesPerTurn, match.rules.tacticalDelays ? match.rules.maxDelays ?? 1 : 0);
+    this.newDraft(match);
     this.formationCatalog = null;
     this.formationPieces = match.board.pieces.filter((p) => p.side === match.viewer && p.tile >= 0).map((p) => ({ piece: p.id, to: [Math.floor(p.tile / match.rules.size), p.tile % match.rules.size] }));
     this.formationKey = "classic";
     this.formationPrevious = undefined;
     if (!match.rules.cavalry) this.armyCavalry = 0;                      // the Cavalry of a previous match is not carried into one without it
-    if (match.phase === "deployment" && match.viewer !== null) void this.loadFormationEditor(match.id);
+    if (match.phase === "deployment" && match.viewer !== null && !match.deployment?.confirmed[match.viewer]) void this.loadFormationEditor(match.id);
     this.selected = null;
     this.advice = null;
     this.reviewing = null;
@@ -120,6 +129,26 @@ export class App {
    *  records are matched by turn: a new one is added whole, a known one is replaced and only its new slots are played back. */
   absorb(played: Played): void {
     const view = played.match;
+    const fresh = this.merge(view);
+    this.match = view;
+    this.newDraft(view);
+    this.selected = null;
+    this.advice = null;
+    this.reviewing = null;
+    this.play(fresh);
+    void this.refreshSlai();
+  }
+  protected newDraft(view: MatchView): void {
+    this.draft = new PlanDraft(view.rules.size, view.rules.movesPerTurn, view.rules.tacticalDelays ? view.rules.maxDelays ?? 1 : 0);
+  }
+  /** Show the turns (or the rest of a turn) that have just become known. */
+  protected play(fresh: TurnRecord[]): void {
+    this.queue.push(...fresh);
+    if (!this.playback) this.nextPlayback();
+    this.changed();
+  }
+  /** Add what ``view`` says about past turns and decisions to what is known. Returns what is new, ready to be played back. */
+  protected merge(view: MatchView): TurnRecord[] {
     const fresh: TurnRecord[] = [];
     for (const rec of view.history) {
       const at = this.history.findIndex((r) => r.turn === rec.turn);
@@ -133,15 +162,7 @@ export class App {
     }
     const have = new Set(this.decisions.map((d) => `${d.turn}/${d.side}/${d.kind ?? "plan"}`));
     for (const d of view.decisions) if (!have.has(`${d.turn}/${d.side}/${d.kind ?? "plan"}`)) this.decisions.push(d);
-    this.match = view;
-    this.draft = new PlanDraft(view.rules.size, view.rules.movesPerTurn, view.rules.tacticalDelays ? view.rules.maxDelays ?? 1 : 0);
-    this.selected = null;
-    this.advice = null;
-    this.reviewing = null;
-    this.queue.push(...fresh);
-    this.nextPlayback();
-    this.changed();
-    void this.refreshSlai();
+    return fresh;
   }
 
   async refreshSlai(): Promise<void> {
@@ -171,7 +192,7 @@ export class App {
   }
   /** Skip to the end of whatever is being played back. */
   skipPlayback(): void { this.stopPlayback(true); }
-  private stopPlayback(settle: boolean): void {
+  protected stopPlayback(settle: boolean): void {
     window.clearTimeout(this.timer);
     this.playback = null;
     this.queue = [];
@@ -179,7 +200,7 @@ export class App {
   }
   /** Resolves when nothing is being played back (used by auto-play to wait for the board). */
   whenIdle(): Promise<void> { return this.playback || this.queue.length ? new Promise((resolve) => { this.idle.push(resolve); }) : Promise.resolve(); }
-  private afterPlayback(): void {
+  protected afterPlayback(): void {
     for (const fn of this.idle.splice(0)) fn();
     const m = this.match;
     if (!m) return;
@@ -188,14 +209,21 @@ export class App {
   }
 
   // ---------------------------------------------------------------------------------------------------------------------------- actions
-  private async loadFormationEditor(id: string): Promise<void> {
+  protected readFormations(id: string): Promise<FormationCatalog> { return api.formations(id); }
+  protected storeFormation(previous?: string): Promise<{ saved: FormationCatalog["saved"] }> {
+    return api.saveFormation(this.match!.id, this.viewer!, this.formationPieces, this.formationName, [this.armyScouts, this.armyCavalry], previous);
+  }
+  /** Called when the deployment editor has its armies and formations (a multiplayer device puts an unfinished arrangement back here). */
+  protected editorReady(): void { /* nothing to restore in a local game */ }
+  protected async loadFormationEditor(id: string): Promise<void> {
     try {
-      const catalog = await api.formations(id);
+      const catalog = await this.readFormations(id);
       if (this.match?.id !== id || this.match.phase !== "deployment") return;
       this.formationCatalog = catalog;
       if (!this.army) { [this.armyScouts, this.armyCavalry] = this.boot.rules.classicArmy ?? [this.boot.rules.classicScouts ?? 6, 0]; }   // an army this board cannot field
       const preset = this.army?.predefined.find((p) => p.key === this.formationKey);               // the remembered army starts in the formation shown
       if (preset) this.formationPieces = preset.pieces.map((p) => ({ ...p, to: [...p.to] }));
+      this.editorReady();
       this.changed();
     }
     catch (error) { this.fail(error); }
@@ -239,7 +267,7 @@ export class App {
   }
   async saveFormation(rename = false): Promise<void> {
     if (!this.match || this.viewer === null || this.deploymentProblem) return;
-    const out = await this.run(() => api.saveFormation(this.match!.id, this.viewer!, this.formationPieces, this.formationName, [this.armyScouts, this.armyCavalry], rename ? this.formationPrevious : undefined));
+    const out = await this.run(() => this.storeFormation(rename ? this.formationPrevious : undefined));
     if (out && this.formationCatalog) { this.formationCatalog.saved = out.saved; this.formationPrevious = this.formationName.trim(); this.formationKey = `saved:${this.formationPrevious}`; this.changed(); }
   }
   async confirmDeployment(): Promise<void> {
@@ -247,7 +275,7 @@ export class App {
     const out = await this.run(() => api.deploy(this.match!.id, this.viewer!, this.formationPieces, [this.armyScouts, this.armyCavalry]));
     if (out) this.adopt(out.match);
   }
-  private async run<T>(work: () => Promise<T>): Promise<T | null> {
+  protected async run<T>(work: () => Promise<T>): Promise<T | null> {
     if (this.busy) return null;
     this.busy = true;
     this.changed();
@@ -357,10 +385,11 @@ export class App {
     this.changed();
   }
 
+  protected storePrefs(patch: Partial<Prefs>): Promise<Prefs> { return api.savePrefs(patch); }
   async savePrefs(patch: Partial<Prefs>): Promise<void> {
     this.prefs = { ...this.prefs, ...patch };
     this.changed();
-    try { this.prefs = await api.savePrefs(patch); } catch (error) { this.fail(error); }
+    try { this.prefs = await this.storePrefs(patch); } catch (error) { this.fail(error); }
     this.changed();
     void this.refreshSlai();
   }

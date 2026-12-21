@@ -17,9 +17,12 @@ export interface TileMarks {
 export class BoardModel {
   tiles: Map<number, Piece> = new Map();
 
+  private readonly unhook = new AbortController();
+
   constructor(private readonly app: App) {
-    document.addEventListener("keydown", (event) => { if (event.key === "Escape" && this.app.selected) { this.app.selected = null; this.app.changed(); } });
+    document.addEventListener("keydown", (event) => { if (event.key === "Escape" && this.app.selected) { this.app.selected = null; this.app.changed(); } }, { signal: this.unhook.signal });
   }
+  dispose(): void { this.unhook.abort(); }
 
   // ------------------------------------------------------------------------------------------------------------------------------------ what is shown
   /** Positions on screen: a turn being played back, a past turn being reviewed, or the live board. */
@@ -51,10 +54,11 @@ export class BoardModel {
     const size = m.rules.size;
     const out: Arrow[] = [];
     const toTile = (mv: PlanMove): number => indexOf(size, mv.to[0], mv.to[1]);
-    if (app.canPlan && app.viewer !== null) {
+    const locked = app.reviewing === null && !app.playback ? app.lockedPlan : null;
+    if ((app.canPlan || locked) && app.viewer !== null) {
       const own = m.board.pieces;
-      app.draft.moves.forEach((mv, i) => { const p = own.find((q) => q.id === mv.piece); if (p) out.push({ side: app.viewer as Side, from: p.tile, to: toTile(mv), slot: i, state: "planned" }); });
-      if (app.advice && app.prefBool("show_reasoning") && app.draft.length === 0) {
+      (locked ?? app.draft.moves).forEach((mv, i) => { const p = own.find((q) => q.id === mv.piece); if (p) out.push({ side: app.viewer as Side, from: p.tile, to: toTile(mv), slot: i, state: "planned" }); });
+      if (app.canPlan && app.advice && app.prefBool("show_reasoning") && app.draft.length === 0) {
         app.advice.plan.forEach((mv, i) => { const p = own.find((q) => q.id === mv.piece); if (p) out.push({ side: app.viewer as Side, from: p.tile, to: toTile(mv), slot: i, state: "revealed" }); });
       }
       return out;
@@ -152,7 +156,7 @@ export class BoardModel {
     const mod = coreModifier(app.size, tile);
     const occupant = this.tiles.get(tile);
     const words = [tileName(app.size, tile), mod === 2 ? "centre of the core, worth double" : mod === 1 ? "core" : ""];
-    if (occupant) words.push(`${app.viewer !== null && occupant.side === app.viewer ? "your" : "enemy"} ${KIND_LABEL[occupant.kind]} ${occupant.id}`);
+    if (occupant) words.push(`${app.viewer === null ? `Player ${occupant.side + 1}'s` : occupant.side === app.viewer ? "your" : "enemy"} ${KIND_LABEL[occupant.kind]} ${occupant.id}`);
     if (marks?.dest) words.push(`planned move ${marks.dest}`);
     if (marks?.reach) words.push("reachable");
     return words.filter(Boolean).join(", ");

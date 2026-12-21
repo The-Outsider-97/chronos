@@ -16,32 +16,46 @@ const num = (v: number | undefined | null, digits = 2): string => (v === undefin
 const seatText = (kind: string, level?: string): string => (kind === "player" ? "Person" : kind === "slai" ? "SLAI" : `NPC ${level ?? ""}`.trim());
 
 // ---------------------------------------------------------------------------------------------------------------------------------------- header
-export function renderHeader(app: App, root: HTMLElement): void {
+/** A player's name in their colour: "P1 Ada". Every place that names a player uses this (or ``.token`` in the timeline). */
+export function playerTag(app: App, side: Side, text?: string): HTMLElement {
+  const name = app.match?.seats[side].name;
+  return h("span", { class: `pl p${side}`, text: text ?? `P${side + 1}${name ? ` ${name}` : ""}` });
+}
+/** The header: brand, core points, what is happening now, and the page's own buttons. */
+export function headerRow(app: App, root: HTMLElement, now: { phase: string; turn: string; side: Side | null }, buttons: Array<HTMLElement | null>, extra?: HTMLElement | null): void {
   const m = app.match;
   const p = m ? (app.playback ? app.playback.record.slots[Math.max(0, app.playback.frame - 1)]?.points ?? m.board.points : m.board.points) : [0, 0];
-  const win = m?.rules.winPoints ?? app.boot.rules.winPoints;
-  let phase = "NO GAME";
-  let turn = "Start a new game";
-  let tone = "";
-  if (m) {
-    if (m.phase === "over") { phase = "GAME OVER"; turn = m.outcome?.kind === "draw" ? "DRAW" : `${SIDE_NAME[(m.outcome?.winner ?? 0) as Side].toUpperCase()} WINS`; tone = m.outcome?.winner === 1 ? "p1" : "p0"; }
-    else if (app.playback) { phase = "RESOLVING"; turn = `SLOT ${Math.max(1, app.playback.frame)} / ${app.playback.record.slots.length}`; }
-    else if (m.phase === "choice") { phase = "SECRET CHOICE"; turn = app.viewer !== null && m.needsChoice[app.viewer] ? "YOUR DECISION" : "WAITING FOR THE OTHER SIDE"; }
-    else if (m.phase === "deployment") { phase = "SECRET DEPLOYMENT"; turn = "CHOOSE AND CONFIRM YOUR FORMATION"; }
-    else if (!app.human) { phase = "WATCHING"; turn = `TURN ${m.board.turn}${m.board.suddenDeath ? " · SUDDEN DEATH" : ""}`; }
-    else { phase = m.board.suddenDeath ? "SUDDEN DEATH" : "PLANNING"; turn = app.myPlanSent ? "WAITING" : `YOUR PLAN · TURN ${m.board.turn}`; tone = `p${app.viewer ?? 0}`; }
-  }
   root.replaceChildren(
     h("div", { class: "brand" }, h("img", { attrs: { src: "/assets/logo.svg", alt: "", width: 32, height: 32 } }), h("h1", { class: "neon", text: "CHRONOS" }), h("span", { class: "tag", text: "Clash of Wills" })),
     h("div", { class: "scoredisplay", attrs: { "aria-live": "polite" } },
       h("span", { class: "cap", text: "CORE POINTS" }),
-      h("div", { class: "pts" }, h("b", { class: "p0", text: `P1: ${p[0]}` }), h("span", { class: "sep", text: "/" }), h("b", { class: "p1", text: `P2: ${p[1]}` })),
-      h("span", { class: "target", text: `TARGET ${win}+ · ROUNDS ${app.history.length}` })),
+      h("div", { class: "pts" }, playerTag(app, 0, `P1: ${p[0]}`), h("span", { class: "sep", text: "/" }), playerTag(app, 1, `P2: ${p[1]}`)),
+      h("span", { class: "target", text: `TARGET ${m?.rules.winPoints ?? app.boot.rules.winPoints}+ · ROUNDS ${app.history.length}` })),
     h("div", { class: "phase" },
-      h("div", { class: "cap", text: phase }), h("div", { class: `turn ${tone}`, text: turn }),
-      h("div", { class: "head-actions" },
-        h("button", { class: "btn small primary", type: "button", text: "New game", on: { click: () => newGameDialog(app) } }),
-        h("button", { class: "btn small", type: "button", attrs: { "aria-pressed": String(!app.sidebarHidden) }, text: app.sidebarHidden ? "Show panel" : "Hide panel", on: { click: () => { app.sidebarHidden = !app.sidebarHidden; app.changed(); } } }))));
+      h("div", { class: "cap", text: now.phase }), h("div", { class: "turn", attrs: { role: "status" } }, now.side === null ? now.turn : playerTag(app, now.side, now.turn), extra ?? null),
+      h("div", { class: "head-actions" }, buttons)));
+}
+
+export function renderHeader(app: App, root: HTMLElement): void {
+  const m = app.match;
+  let phase = "NO GAME";
+  let turn = "Start a new game";
+  let side: Side | null = null;
+  if (m) {
+    if (m.phase === "over") { phase = "GAME OVER"; turn = m.outcome?.kind === "draw" ? "DRAW" : `${SIDE_NAME[(m.outcome?.winner ?? 0) as Side].toUpperCase()} WINS`; side = m.outcome?.winner ?? null; }
+    else if (app.playback) { phase = "RESOLVING"; turn = `SLOT ${Math.max(1, app.playback.frame)} / ${app.playback.record.slots.length}`; }
+    else if (m.phase === "choice") { phase = "SECRET CHOICE"; turn = app.viewer !== null && m.needsChoice[app.viewer] ? "YOUR DECISION" : "WAITING FOR THE OTHER SIDE"; }
+    else if (m.phase === "deployment") { phase = "SECRET DEPLOYMENT"; turn = "CHOOSE AND CONFIRM YOUR FORMATION"; }
+    else if (!app.human) { phase = "WATCHING"; turn = `TURN ${m.board.turn}${m.board.suddenDeath ? " · SUDDEN DEATH" : ""}`; }
+    else { phase = m.board.suddenDeath ? "SUDDEN DEATH" : "PLANNING"; turn = app.myPlanSent ? "WAITING" : `YOUR PLAN · TURN ${m.board.turn}`; side = app.viewer; }
+  }
+  headerRow(app, root, { phase, turn, side }, [
+    h("button", { class: "btn small primary", type: "button", text: "New game", on: { click: () => newGameDialog(app) } }),
+    h("button", { class: "btn small", type: "button", text: "Multiplayer", attrs: { title: "Host a match for players on their own phones, tablets and computers" }, on: { click: () => app.onMultiplayer() } }),
+    panelButton(app)]);
+}
+export function panelButton(app: App): HTMLElement {
+  return h("button", { class: "btn small", type: "button", attrs: { "aria-pressed": String(!app.sidebarHidden) }, text: app.sidebarHidden ? "Show panel" : "Hide panel", on: { click: () => { app.sidebarHidden = !app.sidebarHidden; app.changed(); } } });
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------- left column
@@ -62,7 +76,8 @@ export function logLines(app: App): string[] {
   return out;
 }
 
-export function renderControls(app: App, root: HTMLElement): void {
+/** The state of the match in words: how it is won now, who plays, and the selected piece. The same on every kind of screen. */
+export function statusCards(app: App): HTMLElement[] {
   const m = app.match;
   const blocks: HTMLElement[] = [];
   const endgame = app.playback ? (app.playback.frame === 0
@@ -76,8 +91,7 @@ export function renderControls(app: App, root: HTMLElement): void {
         (potential ? ` Maximum scoring potential: P1 ${potential[0]}, P2 ${potential[1]}.` : "") +
         " Equal core points keep the game going. Strategos elimination still takes precedence." })));
   }
-  const seats = m ? h("div", { class: "seats" },
-    h("span", { class: "p0", text: `P1 · ${seatText(m.seats[0].kind, m.seats[0].level)}` }), h("span", { class: "p1", text: `P2 · ${seatText(m.seats[1].kind, m.seats[1].level)}` })) : null;
+  const seats = m ? h("div", { class: "seats" }, ([0, 1] as Side[]).map((s) => playerTag(app, s, `P${s + 1} · ${m.seats[s].name ?? seatText(m.seats[s].kind, m.seats[s].level)}`))) : null;
   blocks.push(h("section", { class: "card flat" },
     h("h3", { class: "cap-title", text: "Commander status" }),
     h("p", { class: "small", text: `Eliminate the enemy Strategos, or hold ${m?.rules.winPoints ?? app.boot.rules.winPoints} core points. If both Strategoi fall in one slot, each side secretly chooses to continue or stop.` }),
@@ -89,55 +103,77 @@ export function renderControls(app: App, root: HTMLElement): void {
     h("p", { class: "small", text: `${KIND_REACH[sel.kind]} ${scoreText(sel.kind)}` }),
     sel.kind === "cavalry" ? h("p", { class: "small", text: `Material value ${KIND_VALUE[sel.kind]}. A Cavalry on the centre means no side holds it for the tiebreak, and Cavalry do not count towards the fewest-pieces tiebreak.` }) : null,
     h("p", { class: "small muted", text: "Click a highlighted tile, or drag the piece there. Dashed tiles are further than one step away: an enemy on any tile on the way blocks the move." })));
+  return blocks;
+}
 
+/** Choosing an army and arranging it, until it is confirmed. */
+export function deploymentCards(app: App): HTMLElement[] {
+  const blocks: HTMLElement[] = [];
+  const catalog = app.formationCatalog;
+  const select = h("select", { class: "input", attrs: { "aria-label": "Opening formation" } },
+    (app.army?.predefined ?? []).map((p) => h("option", { value: p.key, text: p.label, selected: p.key === app.formationKey })),
+    h("option", { value: "custom", text: "Custom", selected: app.formationKey === "custom" }),
+    (catalog?.saved ?? []).map((p) => h("option", { value: `saved:${p.name}`, text: `Saved: ${p.name} (${p.scouts} Scouts${p.cavalry ? `, ${p.cavalry} Cavalry` : ""})`, selected: `saved:${p.name}` === app.formationKey })));
+  select.addEventListener("change", () => app.chooseFormation(select.value));
+  const classic = app.boot.rules.classicArmy ?? [app.boot.rules.classicScouts ?? 6, 0];
+  const armySelect = h("select", { class: "input", attrs: { "aria-label": "Starting army" } },
+    (catalog?.armies ?? []).map((a) => h("option", { value: `${a.scouts}/${a.cavalry}`, text: `${a.label}${a.scouts === classic[0] && a.cavalry === classic[1] ? " (Classic)" : ""}`, selected: a.scouts === app.armyScouts && a.cavalry === app.armyCavalry })));
+  armySelect.addEventListener("change", () => { const [s, c] = armySelect.value.split("/").map(Number); app.chooseArmy(s ?? 6, c ?? 0); });
+  const cap = catalog?.capacity ?? 9;
+  const name = h("input", { class: "input", value: app.formationName, attrs: { "aria-label": "Custom formation name", maxlength: "80" } });
+  name.addEventListener("input", () => { app.formationName = name.value; });
+  const confirm = (): void => {
+    openDialog<boolean>({ title: "Confirm this deployment?", size: "narrow",
+      body: h("p", { text: `Your ${app.army?.label ?? "army"} and its arrangement are locked after confirmation. Both are revealed together, then planning begins.` }),
+      actions: [{ label: "Confirm deployment", kind: "primary", run: async () => { await app.confirmDeployment(); return true; } }] });
+  };
+  blocks.push(h("section", { class: "card flat formation-editor" }, h("h3", { text: "Opening formation" }),
+    h("p", { class: "small", text: `Choose your army of ${cap} pieces (2 to 7 Scouts, at least 1 Warden, the Strategos${catalog?.cavalry ? " and, in this match, up to 2 Cavalry" : ""}), then a formation or your own arrangement. Select a piece and another home-${(catalog?.rows ?? 1) > 1 ? "area" : "rank"} tile to swap them; dragging and keyboard selection work too. The opponent's army and arrangement stay hidden until both confirm.` }),
+    labelled("Army", armySelect, { hint: "Wardens are worth more than Scouts in material and core points, but they reach less far. Classic is 6 Scouts and the rest Wardens." + (catalog?.cavalry ? " Cavalry are worth 2 as material and 0 on the core, and reach 3 tiles straight or 2 diagonally." : "") }), labelled("Formation", select), h("p", { class: "small", attrs: { role: "status", "aria-live": "polite" }, text: app.deploymentProblem ?? `Valid deployment: all ${cap === 9 ? "nine" : cap} pieces are on the home rank${(catalog?.rows ?? 1) > 1 ? "s" : ""}.` }),
+    h("div", { class: "actions" },
+      h("button", { class: "btn", type: "button", text: "Reset to Classic formation", disabled: !app.canDeploy, on: { click: () => app.chooseFormation("classic") } }),
+      h("button", { class: "btn primary", type: "button", text: "Confirm deployment", disabled: !app.canDeploy || !!app.deploymentProblem, on: { click: confirm } })),
+    labelled("Custom formation name", name), h("div", { class: "actions" },
+      h("button", { class: "btn", type: "button", text: "Save / update", disabled: !app.canDeploy || !!app.deploymentProblem, on: { click: () => void app.saveFormation() } }),
+      h("button", { class: "btn", type: "button", text: "Rename and save", disabled: !app.canDeploy || !app.formationPrevious || !!app.deploymentProblem, on: { click: () => void app.saveFormation(true) } }))));
+  return blocks;
+}
+
+/** Ordering the turn: what the plan still needs, and the buttons to lock it in, clear it, delay, and ask for advice. */
+export function planCards(app: App, advice: boolean): HTMLElement[] {
+  const blocks: HTMLElement[] = [];
+  const m = app.match;
+  if (!m) return blocks;
+  const actions = h("div", { class: "actions plan-actions" });
+  const add = (...items: Array<HTMLElement | null>): void => { for (const item of items) if (item) actions.append(item); };
+  const need = app.viewer !== null ? m.required[app.viewer] : { min: 1, max: m?.rules.movesPerTurn ?? app.boot.rules.movesPerTurn };
+  const problem = planProblem(app.draft.moves, need);
+  const ready = problem === null;
+  blocks.push(h("section", { class: "card flat" }, h("h3", { class: "cap-title", text: "Your plan" }),
+    h("p", { class: "small", text: app.myPlanSent ? "Plan locked in. Waiting for the other side." : `${app.draft.movementCount} of ${need.max} movements in ${app.draft.length} of ${m.rules.movesPerTurn} execution slots${need.min > 1 ? ` · every piece must move (${need.min})` : ""}. Moves are played in slot order; the other side's plan stays hidden until the turn is played.` }),
+    actions));
+  if (problem && !app.myPlanSent) blocks.push(h("p", { class: "small plan-feedback", attrs: { role: "status", "aria-live": "polite" }, text: problem }));
+  add(
+    h("button", { class: "btn primary", type: "button", text: "Lock in plan", disabled: !app.canPlan || !ready, on: { click: () => void app.sendPlan() } }),
+    h("button", { class: "btn", type: "button", text: "Clear", disabled: !app.canPlan || app.draft.length === 0, on: { click: () => { app.draft.clear(); app.selected = null; app.changed(); } } }),
+    m.rules.tacticalDelays ? h("button", { class: "btn", type: "button", text: "⏳ Insert Delay", attrs: { title: "Use one slot without moving. Later orders keep their slots. Reorder or remove this action in the timeline." },
+      disabled: !app.canPlan || app.draft.full() || app.draft.length === 0 || app.draft.moves.some((mv) => mv.action === "delay") || (m.rules.maxDelays ?? 1) === 0,
+      on: { click: () => { app.draft.insertDelay(); app.changed(); } } }) : null,
+    app.canChoose ? h("button", { class: "btn primary", type: "button", text: "Make your secret choice", on: { click: () => app.onChoiceNeeded() } }) : null,
+    advice ? h("button", { class: "btn", type: "button", text: "Ask SLAI for advice", disabled: !app.canPlan, on: { click: () => void app.askAdvice() } }) : null,
+    app.advice ? h("button", { class: "btn", type: "button", text: "Use that plan", disabled: !app.canPlan, on: { click: () => app.useAdvice() } }) : null,
+    h("button", { class: "btn danger", type: "button", text: "Resign", disabled: app.busy || app.playing, on: { click: () => confirmResign(app) } }));
+  return blocks;
+}
+
+export function renderControls(app: App, root: HTMLElement): void {
+  const m = app.match;
+  const blocks = statusCards(app);
   const actions = h("div", { class: "actions" });
   const add = (...items: Array<HTMLElement | null>): void => { for (const item of items) if (item) actions.append(item); };
-  if (m?.phase === "deployment" && app.human) {
-    const catalog = app.formationCatalog;
-    const select = h("select", { class: "input", attrs: { "aria-label": "Opening formation" } },
-      (app.army?.predefined ?? []).map((p) => h("option", { value: p.key, text: p.label, selected: p.key === app.formationKey })),
-      h("option", { value: "custom", text: "Custom", selected: app.formationKey === "custom" }),
-      (catalog?.saved ?? []).map((p) => h("option", { value: `saved:${p.name}`, text: `Saved: ${p.name} (${p.scouts} Scouts${p.cavalry ? `, ${p.cavalry} Cavalry` : ""})`, selected: `saved:${p.name}` === app.formationKey })));
-    select.addEventListener("change", () => app.chooseFormation(select.value));
-    const classic = app.boot.rules.classicArmy ?? [app.boot.rules.classicScouts ?? 6, 0];
-    const armySelect = h("select", { class: "input", attrs: { "aria-label": "Starting army" } },
-      (catalog?.armies ?? []).map((a) => h("option", { value: `${a.scouts}/${a.cavalry}`, text: `${a.label}${a.scouts === classic[0] && a.cavalry === classic[1] ? " (Classic)" : ""}`, selected: a.scouts === app.armyScouts && a.cavalry === app.armyCavalry })));
-    armySelect.addEventListener("change", () => { const [s, c] = armySelect.value.split("/").map(Number); app.chooseArmy(s ?? 6, c ?? 0); });
-    const cap = catalog?.capacity ?? 9;
-    const name = h("input", { class: "input", value: app.formationName, attrs: { "aria-label": "Custom formation name", maxlength: "80" } });
-    name.addEventListener("input", () => { app.formationName = name.value; });
-    const confirm = (): void => {
-      openDialog<boolean>({ title: "Confirm this deployment?", size: "narrow",
-        body: h("p", { text: `Your ${app.army?.label ?? "army"} and its arrangement are locked after confirmation. Both are revealed together, then planning begins.` }),
-        actions: [{ label: "Confirm deployment", kind: "primary", run: async () => { await app.confirmDeployment(); return true; } }] });
-    };
-    blocks.push(h("section", { class: "card flat formation-editor" }, h("h3", { text: "Opening formation" }),
-      h("p", { class: "small", text: `Choose your army of ${cap} pieces (2 to 7 Scouts, at least 1 Warden, the Strategos${catalog?.cavalry ? " and, in this match, up to 2 Cavalry" : ""}), then a formation or your own arrangement. Select a piece and another home-${(catalog?.rows ?? 1) > 1 ? "area" : "rank"} tile to swap them; dragging and keyboard selection work too. The opponent's army and arrangement stay hidden until both confirm.` }),
-      labelled("Army", armySelect, { hint: "Wardens are worth more than Scouts in material and core points, but they reach less far. Classic is 6 Scouts and the rest Wardens." + (catalog?.cavalry ? " Cavalry are worth 2 as material and 0 on the core, and reach 3 tiles straight or 2 diagonally." : "") }), labelled("Formation", select), h("p", { class: "small", attrs: { role: "status", "aria-live": "polite" }, text: app.deploymentProblem ?? "Valid deployment: all nine pieces are on the home rank." }),
-      h("div", { class: "actions" },
-        h("button", { class: "btn", type: "button", text: "Reset to Classic formation", disabled: !app.canDeploy, on: { click: () => app.chooseFormation("classic") } }),
-        h("button", { class: "btn primary", type: "button", text: "Confirm deployment", disabled: !app.canDeploy || !!app.deploymentProblem, on: { click: confirm } })),
-      labelled("Custom formation name", name), h("div", { class: "actions" },
-        h("button", { class: "btn", type: "button", text: "Save / update", disabled: !app.canDeploy || !!app.deploymentProblem, on: { click: () => void app.saveFormation() } }),
-        h("button", { class: "btn", type: "button", text: "Rename and save", disabled: !app.canDeploy || !app.formationPrevious || !!app.deploymentProblem, on: { click: () => void app.saveFormation(true) } }))));
-  } else if (m && app.human && m.phase !== "over") {
-    const need = app.viewer !== null ? m.required[app.viewer] : { min: 1, max: m?.rules.movesPerTurn ?? app.boot.rules.movesPerTurn };
-    const problem = planProblem(app.draft.moves, need);
-    const ready = problem === null;
-    blocks.push(h("section", { class: "card flat" }, h("h3", { class: "cap-title", text: "Your plan" }),
-      h("p", { class: "small", text: app.myPlanSent ? "Plan locked in. Waiting for the turn to be played." : `${app.draft.movementCount} of ${need.max} movements in ${app.draft.length} of ${m.rules.movesPerTurn} execution slots${need.min > 1 ? ` · every piece must move (${need.min})` : ""}. Moves are played in slot order; the other side's plan stays hidden until the turn is played.` }),
-      actions));
-    if (problem && !app.myPlanSent) blocks.push(h("p", { class: "small plan-feedback", attrs: { role: "status", "aria-live": "polite" }, text: problem }));
-    add(
-      h("button", { class: "btn primary", type: "button", text: "Lock in plan", disabled: !app.canPlan || !ready, on: { click: () => void app.sendPlan() } }),
-      h("button", { class: "btn", type: "button", text: "Clear", disabled: !app.canPlan || app.draft.length === 0, on: { click: () => { app.draft.clear(); app.selected = null; app.changed(); } } }),
-      m.rules.tacticalDelays ? h("button", { class: "btn", type: "button", text: "⏳ Insert Delay", attrs: { title: "Use one slot without moving. Later orders keep their slots. Reorder or remove this action in the timeline." },
-        disabled: !app.canPlan || app.draft.full() || app.draft.length === 0 || app.draft.moves.some((mv) => mv.action === "delay") || (m.rules.maxDelays ?? 1) === 0,
-        on: { click: () => { app.draft.insertDelay(); app.changed(); } } }) : null,
-      h("button", { class: "btn", type: "button", text: "Ask SLAI for advice", disabled: !app.canPlan || !app.boot.slai.available, on: { click: () => void app.askAdvice() } }),
-      app.advice ? h("button", { class: "btn", type: "button", text: "Use that plan", disabled: !app.canPlan, on: { click: () => app.useAdvice() } }) : null,
-      h("button", { class: "btn danger", type: "button", text: "Resign", disabled: app.busy || app.playing, on: { click: () => confirmResign(app) } }));
-  } else if (m && !app.human && m.phase !== "over") {
+  if (m?.phase === "deployment" && app.human) blocks.push(...deploymentCards(app));
+  else if (m && app.human && m.phase !== "over") blocks.push(...planCards(app, app.boot.slai.available));
+  else if (m && !app.human && m.phase !== "over") {
     blocks.push(h("section", { class: "card flat" }, h("h3", { class: "cap-title", text: "Watching" }),
       h("p", { class: "small", text: "No person at this table. Step one turn at a time, or let the game run to the end." }), actions));
     add(
@@ -152,11 +188,32 @@ export function renderControls(app: App, root: HTMLElement): void {
       h("button", { class: "btn", type: "button", text: "Review the game", disabled: app.history.length === 0, on: { click: () => app.setReview(Math.max(0, app.history.length - 1)) } }))));
   }
 
+  finishColumn(app, root, blocks);
+}
+/** "Player 1" and "Player 2" in a line of the log, in their colours. */
+function colouredLine(line: string): Array<HTMLElement | string> {
+  return line.split(/(Player [12])/).map((part) => /^Player [12]$/.test(part) ? h("span", { class: `pl p${part.endsWith("1") ? 0 : 1}`, text: part }) : part);
+}
+/** The log at the end of a column, scrolled to its last line, and the column put on the page. */
+export function finishColumn(app: App, root: HTMLElement, blocks: HTMLElement[]): void {
   const lines = logLines(app);
-  const log = h("div", { class: "log", attrs: { role: "log", "aria-live": "off", tabindex: "0", "aria-label": "Game log" } }, lines.length ? lines.map((l) => h("div", { class: l.startsWith("Turn") ? "turn-line" : "", text: l })) : h("div", { class: "muted", text: "Nothing has happened yet." }));
+  const log = h("div", { class: "log", attrs: { role: "log", "aria-live": "off", tabindex: "0", "aria-label": "Game log" } }, lines.length ? lines.map((l) => h("div", { class: l.startsWith("Turn") ? "turn-line" : "" }, colouredLine(l))) : h("div", { class: "muted", text: "Nothing has happened yet." }));
   blocks.push(h("section", { class: "logbox" }, h("h3", { class: "cap-title", text: "System log" }), log));
-  root.replaceChildren(...blocks);
+  redraw(root, blocks);
   log.scrollTop = log.scrollHeight;
+}
+
+/** Replace what a panel shows without taking the keyboard focus (or half-typed text) away from the control that has it. */
+export function redraw(root: HTMLElement, blocks: Array<HTMLElement | null>): void {
+  const key = (el: Element): string => `${el.tagName}/${el.getAttribute("aria-label") ?? ""}/${el instanceof HTMLButtonElement ? el.textContent ?? "" : ""}/${el instanceof HTMLInputElement || el instanceof HTMLSelectElement ? el.closest(".field, .switch")?.querySelector("label, span")?.textContent ?? "" : ""}`;
+  const had = document.activeElement instanceof HTMLElement && root.contains(document.activeElement) ? document.activeElement : null;
+  const wanted = had ? key(had) : "";
+  const caret = had instanceof HTMLInputElement && had.type === "text" ? had.selectionStart : null;
+  root.replaceChildren(...blocks.filter((b): b is HTMLElement => b !== null));
+  if (!had) return;
+  const again = [...root.querySelectorAll<HTMLElement>("button, input, select, [tabindex]")].find((el) => key(el) === wanted);
+  again?.focus({ preventScroll: true });
+  if (caret !== null && again instanceof HTMLInputElement) again.setSelectionRange(caret, caret);
 }
 
 function confirmResign(app: App): void {
@@ -307,8 +364,8 @@ function gamesPanel(app: App, body: HTMLElement): void {
     h("button", { class: "iconbtn tiny", type: "button", attrs: { "aria-label": "Delete this game" }, on: { click: () => void app.remove(g.id) } }, glyph("trash"))))));
 }
 
-/** The switches for how the board looks: flat or 3D, and the Dark or Rulebook models. ``reset`` (3D only) turns the camera back to its starting view. */
-export function boardSwitches(app: App, reset?: () => void): HTMLElement {
+/** The switches for how the board looks: flat or 3D, and the Dark or Rulebook models. ``camera`` (3D only) zooms and turns back to the starting view. */
+export function boardSwitches(app: App, camera?: { zoom(k: number): void; resetView(): void }): HTMLElement {
   const seg = (label: string, items: Array<{ key: string; text: string; off?: string }>, current: string, pick: (key: string) => void): HTMLElement =>
     h("div", { class: "seg", attrs: { role: "group", "aria-label": label } }, items.map((it) => h("button", {
       type: "button", text: it.text, disabled: !!it.off, attrs: { "aria-pressed": String(current === it.key), title: it.off ?? "" }, on: { click: () => pick(it.key) },
@@ -316,27 +373,43 @@ export function boardSwitches(app: App, reset?: () => void): HTMLElement {
   const off = !app.webgl ? "This browser cannot draw 3D (WebGL 2 is missing)." : app.boot.models?.available === false ? "The 3D models are not available." : undefined;
   const view = seg("Board view", [{ key: "2d", text: "2D" }, { key: "3d", text: "3D", ...(off ? { off } : {}) }], app.view, (k) => void app.setView(k as "2d" | "3d"));
   const style = seg("Board style", BOARD_STYLES.map((b) => ({ key: b.key, text: b.label })), app.boardStyle, (k) => void app.setBoardStyle(k as "dark" | "rulebook"));
-  return h("div", { class: "viewbar" }, view, style, app.view === "3d" && reset ? h("button", { class: "btn small", type: "button", text: "Reset view", attrs: { title: "Turn the camera back to the starting view (0)" }, on: { click: reset } }) : null);
+  return h("div", { class: "viewbar" }, view, style, app.view === "3d" && camera ? [
+    h("button", { class: "btn small", type: "button", text: "−", attrs: { "aria-label": "Zoom out", title: "Zoom out (-)" }, on: { click: () => camera.zoom(1.15) } }),
+    h("button", { class: "btn small", type: "button", text: "+", attrs: { "aria-label": "Zoom in", title: "Zoom in (+)" }, on: { click: () => camera.zoom(0.87) } }),
+    h("button", { class: "btn small", type: "button", text: "Reset view", attrs: { title: "Turn the camera back to the starting view (0)" }, on: { click: () => camera.resetView() } })] : null);
+}
+
+/** A switch for one yes-or-no preference. */
+function toggleOf(app: App): (label: string, key: string, hint?: string) => HTMLElement {
+  return (label, key, hint) => {
+    const box = h("input", { type: "checkbox", checked: app.prefs[key] === true, on: { change: () => void app.savePrefs({ [key]: box.checked }) } });
+    return h("label", { class: "switch" }, box, h("span", { text: label }), hint ? h("small", { class: "muted", text: hint }) : null);
+  };
+}
+/** The settings that concern only how things look and feel on this device (also what a multiplayer player can set). */
+export function displaySettings(app: App): HTMLElement[] {
+  const p = app.prefs;
+  const toggle = toggleOf(app);
+  const appearance: Appearance = { theme: (p.theme as Appearance["theme"]) ?? "dark", scale: typeof p.scale === "number" ? p.scale : 1, motion: (p.motion as Appearance["motion"]) ?? "system" };
+  const speed = h("input", { type: "range", min: "150", max: "2500", step: "50", value: String(app.prefNum("playback_ms", 650)), on: { change: () => void app.savePrefs({ playback_ms: Number(speed.value) }) } });
+  return [
+    appearanceControls(appearance, (next) => void app.savePrefs({ theme: next.theme, scale: next.scale, motion: next.motion })),
+    labelled("Board", boardSwitches(app), { hint: "3D tilts the board 30 degrees with the opponent on the far, raised edge. Drag the background to turn it, scroll or use + and - to zoom." }),
+    toggle("Show S / W / C / K on the pieces", "piece_labels", "Scout, Warden, Strategos (C) or Cavalry (K), in both views."),
+    labelled("Turn playback speed (ms per slot)", speed),
+    app.human ? toggle("Show tiles the enemy threatens", "show_threats", "Only from pieces you can see.") : null,
+    app.human ? toggle("Ask before resigning", "confirm_resign") : null,
+  ].filter((el): el is HTMLElement => el !== null);
 }
 
 function settingsPanel(app: App, body: HTMLElement): void {
   const p = app.prefs;
-  const appearance: Appearance = { theme: (p.theme as Appearance["theme"]) ?? "dark", scale: typeof p.scale === "number" ? p.scale : 1, motion: (p.motion as Appearance["motion"]) ?? "system" };
-  const toggle = (label: string, key: string, hint?: string): HTMLElement => {
-    const box = h("input", { type: "checkbox", checked: p[key] === true, on: { change: () => void app.savePrefs({ [key]: box.checked }) } });
-    return h("label", { class: "switch" }, box, h("span", { text: label }), hint ? h("small", { class: "muted", text: hint }) : null);
-  };
+  const toggle = toggleOf(app);
   const think = h("div", { class: "seg", attrs: { role: "group", "aria-label": "SLAI thinking time" } }, ["quick", "normal", "deep"].map((k) => h("button", { type: "button", text: k, attrs: { "aria-pressed": String(p.think === k) }, on: { click: () => void app.savePrefs({ think: k }) } })));
-  const speed = h("input", { type: "range", min: "150", max: "2500", step: "50", value: String(app.prefNum("playback_ms", 650)), on: { change: () => void app.savePrefs({ playback_ms: Number(speed.value) }) } });
   body.append(
-    appearanceControls(appearance, (next) => void app.savePrefs({ theme: next.theme, scale: next.scale, motion: next.motion })),
-    labelled("Board", boardSwitches(app), { hint: "3D tilts the board 30 degrees with the opponent on the far, raised edge. Drag with the right button to turn it, scroll to zoom." }),
-    toggle("Show S / W / C / K on the pieces", "piece_labels", "Scout, Warden, Strategos (C) or Cavalry (K), in both views."),
+    ...displaySettings(app),
     labelled("SLAI thinking time", think, { hint: "How long it may search before it must answer. Deeper means stronger and slower." }),
-    labelled("Turn playback speed (ms per slot)", speed),
     toggle("Show SLAI's reasoning after each turn", "show_reasoning"),
-    toggle("Show tiles the enemy threatens", "show_threats", "Public information only."),
-    toggle("Ask before resigning", "confirm_resign"),
     h("div", { class: "block" }, h("h4", { text: "What SLAI has learned about opponents" }),
       h("p", { class: "small muted", text: "It keeps a model of each kind of opponent (a person, each NPC level) for each rule configuration (moves per turn, delays) and refines it every turn." }),
       h("div", { class: "actions" },

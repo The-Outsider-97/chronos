@@ -1,7 +1,8 @@
 /** The dialogs: starting a game, the secret continue/stop choice, and the end of a game. */
 import { h, labelled } from "../../../tools/web/src/dom.js";
-import { openDialog } from "../../../tools/web/src/ui.js";
+import { openDialog, type DialogHandle } from "../../../tools/web/src/ui.js";
 import type { App } from "./app.js";
+import { PLAYER_COLOR_NAME } from "./colors.js";
 import { SIDE_NAME, reasonText } from "./logic.js";
 import type { ModeKey, Side } from "./types.js";
 
@@ -12,7 +13,7 @@ const MODE_HELP: Record<ModeKey, string> = {
   "slai-slai": "Two SLAI seats select formations independently and plan simultaneously.",
 };
 
-function segmented<T extends string>(label: string, options: Array<{ value: T; text: string; hint?: string }>, current: T, onChange: (value: T) => void): HTMLElement {
+export function segmented<T extends string>(label: string, options: Array<{ value: T; text: string; hint?: string }>, current: T, onChange: (value: T) => void): HTMLElement {
   const buttons: HTMLButtonElement[] = options.map((o) => h("button", {
     type: "button", text: o.text, attrs: { "aria-pressed": String(o.value === current), title: o.hint }, on: { click: () => { for (const [i, b] of buttons.entries()) b.setAttribute("aria-pressed", String(options[i]?.value === o.value)); onChange(o.value); } },
   }));
@@ -47,7 +48,7 @@ export function newGameDialog(app: App): void {
   const refresh = (): void => {
     help.textContent = MODE_HELP[mode];
     sideField.replaceChildren(mode === "npc-slai" ? segmented<"0" | "1">("SLAI plays", [{ value: "0", text: "Player 1 (top)" }, { value: "1", text: "Player 2 (bottom)" }], String(side) as "0" | "1", (v) => { side = v === "1" ? 1 : 0; })
-      : segmented<"0" | "1">("You play", [{ value: "0", text: "Player 1 (blue)" }, { value: "1", text: "Player 2 (white)" }], String(side) as "0" | "1", (v) => { side = v === "1" ? 1 : 0; }));
+      : segmented<"0" | "1">("You play", [{ value: "0", text: `Player 1 (${PLAYER_COLOR_NAME[0]})` }, { value: "1", text: `Player 2 (${PLAYER_COLOR_NAME[1]})` }], String(side) as "0" | "1", (v) => { side = v === "1" ? 1 : 0; }));
     if (mode === "slai-slai") sideField.replaceChildren(h("p", { class: "muted", text: "Both seats are controlled by SLAI." }));
     levelField.replaceChildren(mode === "player-slai" || mode === "slai-slai" ? h("span") : labelled(mode === "npc-slai" ? "Scripted opponent" : "Computer opponent", levelSelect, { hint: app.boot.npcLevels.find((l) => l.key === level)?.blurb }));
   };
@@ -60,7 +61,7 @@ export function newGameDialog(app: App): void {
       cavalryField,
       labelled("Maximum execution slots", slots, { hint: "Shared by both players and fixed for the match. Each piece moves at most once per turn." }),
       labelled("Tactical delays", delays, { hint: "Optional: one empty execution slot before a later movement. A delay uses a slot and never replaces mandatory movements." })),
-    actions: [{
+    actions: [{ label: "Multiplayer …", run: () => { window.setTimeout(() => app.onMultiplayer(), 0); return null; } }, {
       label: "Start", kind: "primary", run: async () => {
         await app.newGame({ mode, side, npcLevel: level, size: Number(sizeSelect.value), movesPerTurn: Number(slots.value), tacticalDelays: delays.checked, cavalry: cavalry.checked });
         return true;
@@ -70,9 +71,9 @@ export function newGameDialog(app: App): void {
 }
 
 /** The secret decision after both Strategoi fell in the same slot. The other side cannot see this choice until both are made. */
-export function choiceDialog(app: App): void {
+export function choiceDialog(app: App): DialogHandle<"continue" | "stop"> | null {
   const m = app.match;
-  if (!m || app.viewer === null) return;
+  if (!m || app.viewer === null) return null;
   const dlg = openDialog<"continue" | "stop">({
     title: "Both Strategoi have fallen", eyebrow: "Secret choice", size: "narrow", noCancel: true,
     body: h("div", { css: { display: "grid", gap: ".8rem" } },
@@ -88,25 +89,40 @@ export function choiceDialog(app: App): void {
     ],
   });
   void dlg.result.then((choice) => { if (choice) void app.sendChoice(choice); });
+  return dlg;
+}
+
+/** "You win", "Player 2 wins" ... with the winner's name where there is one. */
+export function outcomeTitle(app: App): string {
+  const o = app.match?.outcome;
+  if (!o || o.kind === "draw" || o.winner === null) return o ? "It's a draw" : "";
+  if (app.viewer !== null) return o.winner === app.viewer ? "You win" : "You lose";
+  const name = app.match?.seats[o.winner].name;
+  return `${SIDE_NAME[o.winner]}${name ? ` (${name})` : ""} wins`;
+}
+/** The winner in their own colour, how it was won, and the final figures. */
+export function resultRows(app: App, ...more: Array<HTMLElement | null>): HTMLElement[] {
+  const m = app.match, o = m?.outcome;
+  if (!m || !o) return [];
+  const name = (s: Side): string => `P${s + 1}${m.seats[s].name ? ` ${m.seats[s].name}` : ""}`;
+  return [
+    h("p", {}, o.winner !== null && o.kind !== "draw" ? [h("span", { class: `pl winner p${o.winner}`, text: `${name(o.winner)} wins` }), " "] : null, o.detail || reasonText(o.reason, m.rules.winPoints)),
+    h("div", { class: "result-grid" },
+      h("span", { class: "muted", text: "Core points" }), h("b", {}, ([0, 1] as Side[]).map((s) => [h("span", { class: `pl p${s}`, text: `${name(s)}: ${m.board.points[s]}` }), " "])),
+      h("span", { class: "muted", text: "Turns played" }), h("b", { text: String(m.turns) }),
+      h("span", { class: "muted", text: "Reason" }), h("b", { text: reasonText(o.reason, m.rules.winPoints) }), more)];
 }
 
 export function gameOverDialog(app: App): void {
   const m = app.match;
   if (!m || !m.outcome) return;
-  const o = m.outcome;
-  const you = app.viewer;
-  const headline = o.kind === "draw" ? "It's a draw" : you === null ? `${SIDE_NAME[o.winner as Side]} wins` : o.winner === you ? "You win" : "You lose";
+  const headline = outcomeTitle(app);
   const learning = app.decisions.filter((d) => d.kind === "learning").pop();
   const trained = learning?.learning?.head?.updated;
   const swappable = m.mode !== "slai-slai";                       // there is a seat to swap: yours, or the one the SLAI player watches from
   openDialog<boolean>({
     title: headline, eyebrow: "Game over", size: "narrow", noCancel: true, cancelLabel: "Close",
-    body: h("div", { css: { display: "grid", gap: ".7rem" } },
-      h("p", { text: `${o.detail || reasonText(o.reason, m.rules.winPoints)}` }),
-      h("div", { class: "result-grid" },
-        h("span", { class: "muted", text: "Core points" }), h("b", { text: `P1 ${m.board.points[0]} · P2 ${m.board.points[1]}` }),
-        h("span", { class: "muted", text: "Turns played" }), h("b", { text: String(m.turns) }),
-        h("span", { class: "muted", text: "Reason" }), h("b", { text: reasonText(o.reason, m.rules.winPoints) }),
+    body: h("div", { css: { display: "grid", gap: ".7rem" } }, ...resultRows(app,
         learning ? h("span", { class: "muted", text: "SLAI learned" }) : null,
         learning ? h("b", { text: trained ? "Its policy was updated from this game." : "This game is recorded; the policy waits for more games before it updates." }) : null)),
     actions: [

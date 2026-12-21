@@ -8,8 +8,9 @@ See [strategic expansion: implementation and measured evidence](docs/STRATEGIC_E
 * **NPC v. SLAI**: watch SLAI take on a Rookie, Regular or Veteran, a turn at a time or to the end.
 * **Player v. NPC**: you against a scripted opponent.
 * **SLAI v. SLAI**: two independent SLAI seats, including headless self-play.
+* **Multiplayer**: people play each other in the browsers of their own phones, tablets and computers on your network, while your screen is the shared battlefield. See [Multiplayer](#multiplayer).
 
-It runs on your computer only (127.0.0.1): a Python backend on the shared SLAI server (`applications/tools`), a strict-TypeScript client on the shared UI kit, and the
+It runs on your computer (127.0.0.1; a separate server answers other devices only while you host a match): a Python backend on the shared SLAI server (`applications/tools`), a strict-TypeScript client on the shared UI kit, and the
 SLAI player built on SLAI's own services (the external learner, the governed knowledge repository, and the Planning, Collaborative, Evaluation, Observability and Prediction agents). When a game ends, **Play again** starts the same setup at once (or with the seats swapped).
 
 ## Start it
@@ -28,10 +29,16 @@ choices (turn limit, search size, ports) are in `configs/config.yaml`.
 
 The web client is built with `npm install` then `npm run build` in this folder (or start with `--dev`, which builds it when it is missing or out of date).
 
+## Multiplayer
+
+Press **Multiplayer**, choose the settings and open the lobby. Players on the same network scan the QR code or open the address shown, enter the four-character PIN and a name, and you give them a seat. They need no installation, account or internet. Each player deploys and plans in secret on their own device; your screen shows Player 1 on the left and Player 2 on the right and never more than both sides have revealed.
+
+The local connection is not encrypted unless you configure a certificate, so host on a network you trust. [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md) explains hosting, joining, what to do when a device cannot connect, security and its limits, and how it was tested.
+
 ## Playing
 
 The **Strategos moves exactly one adjacent tile in any of eight directions**. Scouts retain their two-tile straight/one-tile diagonal movement; Wardens retain their
-one-tile straight movement. Rules are versioned as `chronos.rules.v3`. Unfinished v2 games explicitly migrate with delays off, including historical 1–9-slot limits. Completed older games remain replayable; unfinished v1 games retain the restart requirement. Incompatible learning schemas remain isolated.
+one-tile straight movement. Rules are versioned as `chronos.rules.v5`. Unfinished v2 games explicitly migrate with delays off, including historical 1–9-slot limits. Completed older games remain replayable; unfinished v1 games retain the restart requirement. Incompatible learning schemas remain isolated.
 
 * **Deploy.** Choose Classic, Central Concentration, Distributed Defence, Flank Reinforcement, Strategos Protection or Custom. Arrange Custom pieces on the centred home rank by selecting/swapping or dragging, save or rename a preset, and explicitly confirm. Both deployments reveal together.
 * **Plan.** Click one of your pieces: the tiles it can reach light up (dashed tiles are two steps away and are blocked by an enemy in between; a yellow dot means one of
@@ -58,11 +65,11 @@ The switches above the board (also under Settings) choose how the same game is d
   tiles in a pale frame, black home rows, a red 3x3 core with a dark-red centre, and black lathe-turned pieces with a blue (Player 1) or white (Player 2) dish, a red base ring and
   curved fins: one on a Scout, two on a Warden, a three-point crown on a Strategos. The style applies to the 2D and the 3D board.
 * **3D controls.** Click a piece, then a tile, or drag a piece onto a tile, exactly as in 2D. Right-click a planned piece to take its move back. Turn the view by dragging with the
-  right or middle button (or by dragging the empty board); scroll to zoom; `Reset view` (or `0`) goes back to the start view. With the board focused, the arrow keys move a
+  right or middle button (or by dragging the empty board); scroll or use the − and + buttons to zoom; `Reset view` (or `0`) goes back to the start view. With the board focused, the arrow keys move a
   cursor, `Enter` selects or plans, `Delete` takes a move back, `+` and `-` zoom.
 * **Letters.** Each piece carries S (Scout), W (Warden) or C (Strategos), in both views; switch them off under Settings.
 
-The models are the files in `assets/models/` (`chronos_board_<style>_<9|11|13>.sgeo`, `chronos_pieces_<style>.sgeo`, `chronos_setup_<style>.sgeo`, SLAI Geometry packages in
+The models are the files in `assets/models/` (`chronos_board_<style>_<9|11|13|15>.sgeo`, `chronos_pieces_<style>.sgeo`, `chronos_setup_<style>.sgeo`, SLAI Geometry packages in
 millimetres, +Z up). They are generated by `models3d.py`; `python -m applications.chronos.models3d --build` rewrites them and `--check` says whether they are what the code builds
 now. `model3d.py` reads them (or builds a missing one in memory) and the server sends the browser flattened triangle packs from `/api/models`. Open the `.sgeo` files in any SLAI
 geometry tool: every tile is a named box (`A1` ... ) carrying `chronos:*` metadata (row, column, class).
@@ -70,6 +77,7 @@ geometry tool: every tile is a named box (`A1` ... ) carrying `chronos:*` metada
 ## Rules and SLAI
 
 * [docs/RULES.md](docs/RULES.md): the rules as implemented, and every place where the printed sheet was unclear and what was decided.
+* [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md): hosting, joining, troubleshooting, security and evidence.
 * [docs/SLAI.md](docs/SLAI.md): how the SLAI player decides and learns, what is reused from SLAI, and how it reports what really ran.
 * [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md): what the audit found, what was changed, what is verified and what is not.
 * [docs/EVALUATION.md](docs/EVALUATION.md): the protocol for the two open questions (is the learned policy stronger; does a clean release verify), with the tooling for each.
@@ -101,10 +109,11 @@ durable training. Self-play uses two SLAI seats in the headless runner; the inte
 | `opponent.py`, `search.py` | The opponent model; the matrix-game search. |
 | `brain.py`, `bridge.py`, `learner.py`, `knowledge.py` | The SLAI player and its connections to SLAI. |
 | `app.py`, `routes.py`, `store.py`, `preferences.py`, `startup.py` | Server, API, storage (a saved game or opponent model that cannot be restored is moved aside, never deleted), settings, `--check`. |
+| `multiplayer.py`, `lan.py`, `qr.py` | Hosted matches: rooms and their stages; the separate network server; the QR code. |
 | `seeds.py`, `stats.py`, `training.py`, `benchmarks.py`, `calibrate_classifier.py` | Per-decision random streams, matched-pair statistics, headless training and frozen evaluation, the archived search benchmark, the classifier calibration. |
 | `models3d.py`, `model3d.py`, `assets/models/` | The board and pieces as `.sgeo` (generator, loader/flattener, the files). |
 | `data/tactics.json` | The governed tactics library. |
-| `src/client/` | The strict-TypeScript web client (`chronos.css`, `index.html`). `board.ts` is the flat board, `board3d.ts` + `scene3d.ts` + `camera3d.ts` the WebGL one; `board-model.ts` is the logic both share. |
+| `src/client/` | The strict-TypeScript web client (`chronos.css`, `index.html`, and `join.html` for players). `colors.ts` is the only definition of the players' colours; `table.ts`, `join.ts`, `lobby.ts` are multiplayer. `board.ts` is the flat board, `board3d.ts` + `scene3d.ts` + `camera3d.ts` the WebGL one; `board-model.ts` is the logic both share. |
 | `tests/`, `tests_ts/` | Python tests (rules, match, SLAI player, the HTTP API, storage, statistics, the audit regressions, the 3D models) and the client's logic, camera and wording tests. |
 
 ## Tests
@@ -112,12 +121,14 @@ durable training. Self-play uses two SLAI seats in the headless runner; the inte
 ```powershell
 python -m unittest discover -s applications/chronos/tests -t .      # from the SLAI folder
 npm run typecheck ; npm test                                          # in applications/chronos
+node tests/e2e_client.mjs ; node tests/e2e_multiplayer.mjs            # in applications/chronos after npm run build; needs Playwright (npm install --no-save playwright@1.65.2)
+python -m applications.chronos.tests.measure_multiplayer             # from the SLAI folder: latency, traffic, memory and processor time of a hosted match
 ```
 
 ## Strategic configuration and verification
 
 `app.moves_per_turn` in `configs/config.yaml` defaults to 5; the New game dialog selects 3, 4, 5 or 6 for each match. `app.tactical_delays` defaults to false and `app.max_delays` to 1 (0 or 1 allowed). Both sides share immutable match settings. `slai.lookahead_turns` chooses one or two bounded heuristic turns (default 2); this is not a full-game equilibrium solver.
 
-Custom presets, deployments, explicit delay actions and initial positions are preserved by the existing SQLite/document store. A completed game can be exported; unfinished games are saved privately so their deterministic AI seed cannot leak. Chronos is a local loopback application, not a remote multiplayer server.
+Custom presets, deployments, explicit delay actions and initial positions are preserved by the existing SQLite/document store. A completed game can be exported; unfinished games are saved privately so their deterministic AI seed cannot leak. The administrative server is reachable from this computer only; hosting a match opens a separate, restricted server on the local network (see [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md)).
 
-From the SLAI root run `python -m unittest discover -s applications/chronos/tests -t . -v`. From this folder run `npm run typecheck`, `npm test` and `npm run build`. The CI workflow adds real Chromium flows for all 24 board/slot/delay configurations. [The evidence report](docs/STRATEGIC_EXPANSION.md) distinguishes local passes, actual experiments and remaining environment or balance limits.
+From the SLAI root run `python -m unittest discover -s applications/chronos/tests -t . -v`. From this folder run `npm run typecheck`, `npm test` and `npm run build`. The CI workflow adds real Chromium flows for all 32 board/slot/delay configurations and a complete multiplayer match. [The evidence report](docs/STRATEGIC_EXPANSION.md) distinguishes local passes, actual experiments and remaining environment or balance limits.

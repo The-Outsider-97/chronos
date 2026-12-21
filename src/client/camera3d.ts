@@ -3,7 +3,8 @@
  *  The board is tilted 30° about its own centre with its far edge raised: the far side is the higher one and the opponent's pieces stand there. The camera looks at the
  *  centre from the near side and may be turned a little (``yaw``, ``pitch``) and moved in and out (``zoom``). Everything on the board (tiles, pieces, marks) is placed in
  *  *board coordinates*: one unit is one tile, the origin is the centre of the board, +X is to the right of the unturned board, +Y towards its far edge (Player 1's home
- *  row is row 0, at +Y) and +Z is up from the playing surface. The model matrix does the tilt, and the half turn that puts the person's own pieces on the near edge. */
+ *  row is row 0, at +Y) and +Z is up from the playing surface. The model matrix does the tilt, and the turn that puts the person's own pieces on the near edge. */
+import type { Turn } from "./logic.js";
 import { cameraEye, invert, lookAt, multiply, normalise, perspective, rayThrough, sub, transform, type Mat4, type Pt3, type Ray } from "../../../tools/web/src/math3d.js";
 
 export const TILT = (30 * Math.PI) / 180;
@@ -25,8 +26,8 @@ export function rotationX(a: number): Mat4 { const m = new Float32Array(16); con
 export function rotationZ(a: number): Mat4 { const m = new Float32Array(16); const c = Math.cos(a), s = Math.sin(a); m[0] = c; m[1] = s; m[4] = -s; m[5] = c; m[10] = 1; m[15] = 1; return m; }
 export function uniformScale(k: number): Mat4 { const m = new Float32Array(16); m[0] = m[5] = m[10] = k; m[15] = 1; return m; }
 
-/** The board's place in the world: turned half a turn when the person's own side is row 0 (``flip``), then tilted so that the far edge (+Y) rises. */
-export function boardModel(flip: boolean, tilt = TILT): Mat4 { return multiply(rotationX(tilt), rotationZ(flip ? Math.PI : 0)); }
+/** The board's place in the world: turned ``turn`` quarter turns (``viewTurn``: half a turn when the person's own side is row 0), then tilted so that the edge that is far now rises. */
+export function boardModel(turn: Turn, tilt = TILT): Mat4 { return multiply(rotationX(tilt), rotationZ(turn * Math.PI / 2)); }
 
 /** The matrix that puts a piece (standing on its own origin, facing +Y) where it stands on the board: ``yaw`` turns it about the vertical. */
 export function pieceMatrix(model: Mat4, x: number, y: number, z: number, yaw: number, scale: number): Mat4 {
@@ -44,8 +45,8 @@ function extent(size: number, frame: number, top: number): Pt3[] {
 }
 
 /** The nearest distance at which the whole board (with its frame, and pieces standing on it) fits within ``margin`` of the middle of the view. */
-export function fitDistance(view: Pick<View, "yaw" | "pitch">, size: number, frame: number, top: number, aspect: number, flip: boolean, margin = 0.9): number {
-  const model = boardModel(flip);
+export function fitDistance(view: Pick<View, "yaw" | "pitch">, size: number, frame: number, top: number, aspect: number, turn: Turn, margin = 0.9): number {
+  const model = boardModel(turn);
   const f = normalise(sub([0, 0, 0], cameraEye({ yaw: view.yaw, pitch: view.pitch, distance: 1, target: [0, 0, 0], ortho: false })));
   const s = normalise([f[1], -f[0], 0]);                                                  // f x Z, the camera's right
   const u: Pt3 = [s[1] * f[2] - s[2] * f[1], s[2] * f[0] - s[0] * f[2], s[0] * f[1] - s[1] * f[0]];   // s x f
@@ -61,13 +62,13 @@ export function fitDistance(view: Pick<View, "yaw" | "pitch">, size: number, fra
 }
 
 /** Every matrix the renderer and the picker need for a view of a board of ``size`` tiles in a window of the given aspect ratio. */
-export function frameFor(view: View, size: number, frame: number, top: number, aspect: number, flip: boolean): Frame {
+export function frameFor(view: View, size: number, frame: number, top: number, aspect: number, turn: Turn): Frame {
   const v = clampView(view);
-  const distance = fitDistance(v, size, frame, top, aspect, flip) * v.zoom;
+  const distance = fitDistance(v, size, frame, top, aspect, turn) * v.zoom;
   const eye = cameraEye({ yaw: v.yaw, pitch: v.pitch, distance, target: [0, 0, 0], ortho: false });
   const viewM = lookAt(eye, [0, 0, 0], [0, 0, 1]);
   const projection = perspective(FOV, Math.max(0.1, aspect), Math.max(distance * 0.05, 0.05), distance + size * 3);
-  const model = boardModel(flip);
+  const model = boardModel(turn);
   return { view: viewM, projection, viewProjection: multiply(projection, viewM), eye, model, modelInverse: invert(model) ?? new Float32Array(16), distance };
 }
 

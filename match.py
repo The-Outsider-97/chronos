@@ -7,14 +7,16 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
-from typing import Any, Sequence
+from typing import Any, Collection, Sequence
 
 from . import rules as R
 from .rules import Move, Outcome, Rules, State
 from .seeds import LEGACY_STREAM, STREAM
 
-MODES = ("player-slai", "npc-slai", "player-npc", "slai-slai")
-MODE_LABELS = {"player-slai": "Player v. SLAI", "npc-slai": "NPC v. SLAI", "player-npc": "Player v. NPC", "slai-slai": "SLAI v. SLAI"}
+MODES = ("player-slai", "npc-slai", "player-npc", "slai-slai")                 # the games one computer offers
+HOSTED_MODES = ("player-player", "player-slai", "player-npc")                   # the games a multiplayer room offers: at least one seat is a person on their own device
+MODE_SEATS = {"player-slai": ("player", "slai"), "npc-slai": ("npc", "slai"), "player-npc": ("player", "npc"), "slai-slai": ("slai", "slai"), "player-player": ("player", "player")}
+MODE_LABELS = {"player-slai": "Player v. SLAI", "npc-slai": "NPC v. SLAI", "player-npc": "Player v. NPC", "slai-slai": "SLAI v. SLAI", "player-player": "Player v. Player"}
 SEAT_KINDS = ("player", "npc", "slai")
 DEPLOYMENT, PLANNING, CHOICE, OVER = "deployment", "planning", "choice", "over"
 
@@ -25,7 +27,7 @@ def seats_for(mode: str, human_side: int = 0, npc_level: str = "veteran") -> lis
         raise R.RuleError("mode", f"The mode is one of {', '.join(MODES)}.")
     if human_side not in (0, 1):
         raise R.RuleError("side", "Side is 0 (Player 1) or 1 (Player 2).")
-    first, second = {"player-slai": ("player", "slai"), "npc-slai": ("npc", "slai"), "player-npc": ("player", "npc"), "slai-slai": ("slai", "slai")}[mode]
+    first, second = MODE_SEATS[mode]
     out: list[dict[str, Any] | None] = [None, None]
     out[human_side], out[1 - human_side] = {"kind": first}, {"kind": second}
     for seat in out:
@@ -33,6 +35,14 @@ def seats_for(mode: str, human_side: int = 0, npc_level: str = "veteran") -> lis
         if seat["kind"] == "npc":
             seat["level"] = npc_level
     return [s for s in out if s is not None]
+
+
+def hosted_mode(kinds: Sequence[str]) -> str:
+    """The mode of a multiplayer match whose two seats are of these kinds."""
+    for mode in HOSTED_MODES:
+        if sorted(MODE_SEATS[mode]) == sorted(kinds):
+            return mode
+    raise R.RuleError("seats", "A multiplayer match needs at least one person: the other seat is a person, SLAI or a scripted opponent.")
 
 
 def tile_name(size: int, tile: int) -> str:
@@ -62,6 +72,7 @@ class Match:
     army_choices: list[R.Army | None] = field(default_factory=lambda: [None, None])        # (Scouts, Cavalry) per side, committed together with the formation (never in a view before the reveal)
     initial_pos: list[int] | None = None
     migrated_from: str | None = None
+    hosted: bool = False                                               # played in a multiplayer room: only the room may show or change it while it is unfinished
 
     def __post_init__(self) -> None:
         self.state = State.initial(self.rules)
@@ -197,11 +208,20 @@ class Match:
 
     def resign(self, side: int) -> dict[str, Any]:
         """``side`` gives the game up: the other side wins. Allowed in any phase before the end."""
+        return self._stop(Outcome("win", 1 - side, "resigned", f"Player {side + 1} resigned."), "resigned")
+
+    def forfeit(self, sides: Collection[int], reason: str, detail: str) -> dict[str, Any]:
+        """The match ends because ``sides`` ran out of time or stayed away (a multiplayer room's stated policy): one side loses, both sides draw."""
+        gone = sorted(set(sides))
+        if not gone or any(s not in (0, 1) for s in gone):
+            raise R.RuleError("side", "A forfeit names one side or both.")
+        return self._stop(Outcome("draw", None, reason, detail) if len(gone) == 2 else Outcome("win", 1 - gone[0], reason, detail), "forfeit")
+
+    def _stop(self, end: Outcome, note: str) -> dict[str, Any]:
         if self.phase == OVER:
             raise R.RuleError("phase", "The game is already over.")
-        end = Outcome("win", 1 - side, "resigned", f"Player {side + 1} resigned.")
         record = {"turn": self.state.turn, "suddenDeath": self.state.sudden_death, "before": list(self.state.pos), "after": list(self.state.pos), "plans": [[], []], "slots": [],
-                  "choices": None, "outcome": end.view(), "points": self.points(), "note": "resigned"}
+                  "choices": None, "outcome": end.view(), "points": self.points(), "note": note}
         self.history.append(record)
         self.plans, self._paused = [None, None], None
         self.outcome, self.phase = end, OVER
@@ -223,6 +243,60 @@ class Match:
     def required(self, side: int) -> dict[str, int]:
         low, high = R.required_moves(self.state, side)
         return {"min": low, "max": high, "slots": self.rules.moves_per_turn, "maxDelays": self.rules.max_delays if self.rules.tactical_delays else 0}
+
+    @property
+    def deployed(self) -> bool:
+        """Both sides committed an army and a formation (a game without a deployment phase counts as deployed from the start)."""
+        return self.phase != DEPLOYMENT and self.initial_pos is not None
+
+    def hidden_sides(self, viewer: int | None) -> tuple[int, ...]:
+        """The sides whose army and formation ``viewer`` (``None``: anyone watching) may not know yet under multiplayer's blind opening: every side but its own, until the
+        first turn has been revealed. A match that ends earlier reveals a deployment only if both were committed."""
+        if self.deployed and (self.over or self.history):
+            return ()
+        return tuple(s for s in (0, 1) if s != viewer)
+
+    def table_view(self, viewer: int | None = None, *, history_from: int = 0) -> dict[str, Any]:
+        """The view a multiplayer room sends: ``view`` without anything that is still secret from ``viewer``. It is built on the server for one recipient, so what a
+        browser is not entitled to is never sent to it. Differences from ``view``: a blind first turn (``hidden_sides``), and in a turn paused for the secret choice the
+        orders of the slots not played yet are left out."""
+        out = self.view(viewer, history_from=history_from)
+        hidden = self.hidden_sides(viewer)
+        out["concealed"] = list(hidden)
+        if hidden:
+            board = out["board"]
+            cap = self.rules.capacity
+            placeholder = R.army_kinds(cap, *R.CLASSIC_ARMY)                       # a constant: the kinds say nothing about the army really deployed
+            board["pieces"] = [dict(p, tile=-1, kind=R.KIND_NAMES[placeholder[i % cap]]) if p["side"] in hidden else p for i, p in enumerate(board["pieces"])]
+            board.update(points=[0, 0], centreHolder=None, scoringPotential=None, alternativeVictory=False)
+            out["initialPosition"] = None
+            out["deployment"].update(formations=None, armies=None)
+        if self.phase == CHOICE and out["history"] and self._paused is not None:
+            last = dict(out["history"][-1])
+            last["plans"] = [plan[:self._paused.get("next", 0)] for plan in last["plans"]]
+            out["history"] = [*out["history"][:-1], last]
+        return out
+
+    def observation(self, side: int) -> "Match":
+        """The match as a computer player on ``side`` of a multiplayer room may know it: a separate copy, without the other side's pending plan or secret choice, and, while the
+        opening is blind, with the public Classic army and formation in place of the deployment it has not seen."""
+        m = Match(self.id, self.mode, self.rules, [dict(s) for s in self.seats], self.seed)
+        m.npc_stream, m.created, m.hosted = self.npc_stream, self.created, self.hosted
+        m.history, m.decisions = [dict(r) for r in self.history], []
+        m.phase, m.choices = self.phase, [c if s == side else None for s, c in enumerate(self.choices)]
+        foe = 1 - side
+        if self.phase == DEPLOYMENT:
+            return m
+        if foe in self.hidden_sides(side):
+            tiles, armies = [list(d or []) for d in self.deployments], [self.army_choices[0] or R.CLASSIC_ARMY, self.army_choices[1] or R.CLASSIC_ARMY]
+            tiles[foe], armies[foe] = R.formation_tiles(self.rules, foe, "classic", R.CLASSIC_ARMY), R.CLASSIC_ARMY
+            m.state = State.initial(self.rules, tiles, armies)
+        else:
+            m.state = self.state.copy()
+        if self.phase == PLANNING and self.plans[side] is not None:
+            m.plans[side] = list(self.plans[side] or [])
+        m.initial_pos = list(m.state.pos) if not self.history else self.initial_pos
+        return m
 
     def view(self, viewer: int | None = None, *, history_from: int = 0) -> dict[str, Any]:
         """What a client may see. Plans in progress are never included: a side's plan becomes public only inside the record of the resolved turn."""
@@ -260,7 +334,7 @@ class Match:
                                                              "max": self.rules.max_turns, "delays": self.rules.tactical_delays, "maxDelays": self.rules.max_delays,
                                                              "capacity": self.rules.capacity, "cavalry": self.rules.cavalry}, "seats": self.seats, "seed": self.seed, "phase": self.phase,
                 "deployments": self.deployments, "armyChoices": [None if a is None else list(a) for a in self.army_choices], "armies": [list(a) for a in self.state.armies],
-                "initialPosition": self.initial_pos,
+                "initialPosition": self.initial_pos, **({"hosted": True, "plans": [None if p is None else [list(mv) for mv in p] for p in self.plans]} if self.hosted else {}),
                 "formations": list(self.state.formations), "migratedFrom": self.migrated_from,
                 "actionSchema": R.ACTION_SCHEMA, "rulesFingerprint": self.fingerprint(),
                 "pos": self.state.pos, "turn": self.state.turn, "gone": self.state.strategoi_gone, "sd": self.state.sudden_death,
@@ -286,6 +360,8 @@ class Match:
         m.decisions = list(doc["decisions"])
         m.rules_version = R.RULES_VERSION if version in R.MIGRATABLE_VERSIONS else version
         m.npc_stream = doc["npcStream"]
+        m.hosted = doc["hosted"]
+        m.plans = [None if p is None else [(a, b) for a, b in p] for p in doc["plans"]]
         if doc["outcome"]:
             o = doc["outcome"]
             m.outcome = Outcome(o["kind"], o["winner"], o["reason"], o.get("detail", ""))
@@ -329,7 +405,10 @@ def validate_document(data: Any) -> dict[str, Any]:
     doc: dict[str, Any] = dict(data)
     if not isinstance(doc["id"], str) or not doc["id"].strip():
         raise _corrupt("the id is empty")
-    if doc["mode"] not in MODES:
+    hosted = doc.setdefault("hosted", False)
+    if not isinstance(hosted, bool):
+        raise _corrupt("the hosted flag is not true/false")
+    if doc["mode"] not in (HOSTED_MODES if hosted else MODES):
         raise _corrupt(f"the mode {doc['mode']!r} is unknown")
     if doc["phase"] not in (DEPLOYMENT, PLANNING, CHOICE, OVER):
         raise _corrupt(f"the phase {doc['phase']!r} is unknown")
@@ -384,7 +463,7 @@ def validate_document(data: Any) -> dict[str, Any]:
     # descriptors make the intended mode unambiguous; preserve these v2 records.
     if version == "chronos.rules.v2" and doc["mode"] == "npc-slai" and kinds == ["slai", "slai"]:
         doc["mode"] = "slai-slai"
-    if kinds != sorted({"player-slai": ("player", "slai"), "npc-slai": ("npc", "slai"), "player-npc": ("player", "npc"), "slai-slai": ("slai", "slai")}[doc["mode"]]):
+    if kinds != sorted(MODE_SEATS[doc["mode"]]):
         raise _corrupt("the seats do not match the mode")
     if not isinstance(doc["history"], list) or any(not isinstance(h, dict) for h in doc["history"]):
         raise _corrupt("the history is malformed")
@@ -422,7 +501,7 @@ def validate_document(data: Any) -> dict[str, Any]:
             raise _corrupt("deployment must precede all gameplay and the simultaneous reveal")
     if version == R.RULES_VERSION:
         for record in doc["history"]:
-            if record.get("note") == "resigned":
+            if record.get("note") in ("resigned", "forfeit"):
                 continue
             try:
                 before = record["before"]
@@ -435,6 +514,16 @@ def validate_document(data: Any) -> dict[str, Any]:
                     R.validate_plan(state, side, R.parse_plan(state, side, record["plans"][side]))
             except (R.RuleError, ValueError, TypeError, KeyError, IndexError) as exc:
                 raise _corrupt(f"a recorded plan is invalid ({exc})") from exc
+    plans = doc.setdefault("plans", [None, None])                       # plans committed for the turn being planned: only a hosted match saves them
+    if not isinstance(plans, list) or len(plans) != 2 or (any(p is not None for p in plans) and not (hosted and doc["phase"] == PLANNING)):
+        raise _corrupt("the committed plans are malformed")
+    for side, plan in enumerate(plans):
+        if plan is not None:
+            try:
+                moves = [(_int(a, "planned piece"), _int(b, "planned destination")) for a, b in plan]
+                R.validate_plan(State(built, tiles, turn, doc["gone"], doc["sd"], formations, armies), side, moves)
+            except (R.RuleError, TypeError, ValueError, IndexError) as exc:
+                raise _corrupt(f"a committed plan is invalid ({exc})") from exc
     seed = doc.setdefault("seed", 0)
     _int(seed, "seed")
     created = doc.setdefault("created", time.time())

@@ -97,12 +97,7 @@ def formations(app: ChronosApp, req: Request) -> Any:
         if len(persons) != 1:
             raise Conflict("The formation editor is for a person's seat.")
         side = persons[0]
-        return {"armies": [{"scouts": s, "cavalry": c, "wardens": m.rules.capacity - 1 - s - c, "label": R.army_label(m.rules.capacity, (s, c)),
-                            "kinds": [R.KIND_NAMES[k] for k in R.army_kinds(m.rules.capacity, s, c)],
-                            "predefined": [{"key": key, "label": label, "pieces": R.formation_view(m.rules, side, R.formation_tiles(m.rules, side, key, (s, c)))}
-                                           for key, label in zip(R.FORMATION_NAMES[:-1], R.FORMATION_LABELS[:-1])]} for s, c in R.army_options(m.rules)],
-                "saved": app.store.formations(m.rules, side), "zone": list(R.deployment_zone(m.rules, side)), "capacity": m.rules.capacity, "rows": m.rules.rows,
-                "cavalry": m.rules.cavalry}
+        return {**app.formation_options(m.rules, side), "saved": app.store.formations(m.rules, side)}
 
 
 @router.route("PUT", "/api/matches/{id}/formations")
@@ -206,6 +201,62 @@ def export(app: ChronosApp, req: Request) -> Response:
             raise Conflict("A completed match can be exported. In-progress matches are saved privately; their random seed must stay secret.")
         body = json.dumps({"format": "chronos.game.v1", "game": m.to_json()}, indent=1).encode("utf-8")
     return file_response(body, f"chronos-{m.id}.json", "application/json")
+
+
+# ---------------------------------------------------------------------------------------------------------------------- hosting multiplayer (this computer only; players use ``lan.py``)
+@router.route("GET", "/api/rooms")
+def rooms(app: ChronosApp, req: Request) -> Any:
+    return app.hub.overview()
+
+
+@router.route("POST", "/api/rooms")
+def host_room(app: ChronosApp, req: Request) -> Any:
+    return app.hub.host_sync(app.hub.create(req.json()).id)
+
+
+@router.route("GET", "/api/rooms/{room}")
+def room_sync(app: ChronosApp, req: Request) -> Any:
+    return app.hub.host_sync(req.params["room"], req.int_query("after", 0, 0, 2**53), req.int_query("turns", 0, 0, 100000), req.int_query("wait", 0, 0, 10),
+                             req.str_query("match", max_len=32))
+
+
+@router.route("POST", "/api/rooms/{room}/recover")
+def recover_room(app: ChronosApp, req: Request) -> Any:
+    return app.hub.host_sync(app.hub.recover(req.params["room"], req.json().get("address")).id)
+
+
+@router.route("PUT", "/api/rooms/{room}/config")
+def configure_room(app: ChronosApp, req: Request) -> Any:
+    app.hub.configure(req.params["room"], req.json())
+    return {"accepted": True}
+
+
+@router.route("POST", "/api/rooms/{room}/pin")
+def new_pin(app: ChronosApp, req: Request) -> Any:
+    app.hub.new_pin(req.params["room"])
+    return {"accepted": True}
+
+
+@router.route("POST", "/api/rooms/{room}/people/{person}")
+def manage_person(app: ChronosApp, req: Request) -> Any:
+    app.hub.manage(req.params["room"], req.params["person"], req.json())
+    return {"accepted": True}
+
+
+@router.route("POST", "/api/rooms/{room}/action")
+def room_action(app: ChronosApp, req: Request) -> Any:
+    app.hub.act(req.params["room"], req.json())
+    return {"accepted": True}
+
+
+@router.route("DELETE", "/api/rooms/{room}")
+def end_room(app: ChronosApp, req: Request) -> Any:
+    """End an open room, or discard one that was waiting to be recovered."""
+    if req.params["room"] in app.hub.rooms:
+        app.hub.close_room(req.params["room"])
+    else:
+        app.hub.forget(req.params["room"])
+    return {"ended": req.params["room"]}
 
 
 # ---------------------------------------------------------------------------------------------------------------------- SLAI

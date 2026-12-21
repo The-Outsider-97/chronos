@@ -11,7 +11,7 @@ PREF_SCHEMA = {
     "mode": Pref(str, allowed=("player-slai", "npc-slai", "player-npc", "slai-slai")),
     "side": Pref(int, low=0, high=1),
     "npc_level": Pref(str, allowed=("rookie", "regular", "veteran")),
-    "size": Pref(int, allowed=(9, 11, 13)),
+    "size": Pref(int, allowed=(9, 11, 13, 15)),
     "think": Pref(str, allowed=("quick", "normal", "deep")),
     "learning": Pref(str, allowed=("off", "evaluate", "train")),
     "show_reasoning": Pref(bool),

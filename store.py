@@ -31,6 +31,10 @@ MIGRATIONS = (
     Migration(3, "portable custom opening formations", (
         "CREATE TABLE formations (name TEXT PRIMARY KEY, doc TEXT NOT NULL, updated REAL NOT NULL)",
     )),
+    Migration(4, "multiplayer rooms", (
+        "ALTER TABLE matches ADD COLUMN hosted INTEGER NOT NULL DEFAULT 0",
+        "CREATE TABLE rooms (id TEXT PRIMARY KEY, status TEXT NOT NULL, match_id TEXT, created REAL NOT NULL, updated REAL NOT NULL, doc TEXT NOT NULL)",
+    )),
 )
 
 
@@ -46,10 +50,10 @@ class Store:
     def save_match(self, m: Match) -> None:
         o = m.outcome
         p = m.state.core_points()
-        self.db.execute("INSERT OR REPLACE INTO matches (id, mode, seat0, seat1, created, updated, phase, winner, reason, turns, size, points0, points1, doc) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        self.db.execute("INSERT OR REPLACE INTO matches (id, mode, seat0, seat1, created, updated, phase, winner, reason, turns, size, points0, points1, hosted, doc) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         (m.id, m.mode, seat_key(m.seats[0]), seat_key(m.seats[1]), m.created, time.time(), m.phase, None if o is None else o.winner, None if o is None else o.reason,
-                         len(m.history), m.rules.size, p[0], p[1], json.dumps(m.to_json(), separators=(",", ":"))))
+                         len(m.history), m.rules.size, p[0], p[1], int(m.hosted), json.dumps(m.to_json(), separators=(",", ":"))))
 
     def load_match(self, match_id: str) -> Match | None:
         """The saved game, or ``None``. A document that is not valid JSON or fails ``Match.from_json``'s validation raises ``RuleError("corrupt_save")``; the row is
@@ -82,20 +86,56 @@ class Store:
         return cur.rowcount > 0
 
     def recent(self, limit: int = 50) -> list[dict[str, Any]]:
-        rows = self.db.rows("SELECT id, mode, seat0, seat1, created, updated, phase, winner, reason, turns, size, points0, points1 FROM matches ORDER BY updated DESC LIMIT ?", (limit,))
+        """Saved games, newest first. A multiplayer match appears once it is over: until then it belongs to its room."""
+        rows = self.db.rows("SELECT id, mode, seat0, seat1, created, updated, phase, winner, reason, turns, size, points0, points1 FROM matches WHERE hosted = 0 OR phase = 'over' ORDER BY updated DESC LIMIT ?", (limit,))
         return [{"id": r["id"], "mode": r["mode"], "seats": [r["seat0"], r["seat1"]], "created": r["created"], "updated": r["updated"], "phase": r["phase"], "winner": r["winner"],
                  "reason": r["reason"], "turns": r["turns"], "size": r["size"], "points": [r["points0"], r["points1"]]} for r in rows]
 
     def latest_unfinished(self, skip: tuple[str, ...] = ()) -> str | None:
         marks = ",".join("?" for _ in skip)
         versions = ",".join("?" for _ in (RULES_VERSION, *MIGRATABLE_VERSIONS))
-        row = self.db.row(f"SELECT id FROM matches WHERE phase != 'over' AND CASE WHEN json_valid(doc) THEN json_extract(doc, '$.rulesVersion') END IN ({versions})"
+        row = self.db.row(f"SELECT id FROM matches WHERE phase != 'over' AND hosted = 0 AND CASE WHEN json_valid(doc) THEN json_extract(doc, '$.rulesVersion') END IN ({versions})"
                           + (f" AND id NOT IN ({marks})" if skip else "") + " ORDER BY updated DESC LIMIT 1", (RULES_VERSION, *MIGRATABLE_VERSIONS, *skip))
         return None if row is None else str(row["id"])
 
+    # ------------------------------------------------------------------------------------------------------------------ multiplayer rooms
+    def save_room(self, room_id: str, status: str, doc: dict[str, Any], match: Match | None, created: float) -> None:
+        """A room and its match in one transaction, so a restart never finds a seat, a commitment or a result without the other half."""
+        with self.db.transaction():
+            if match is not None:
+                self.save_match(match)
+            self.db.execute("INSERT OR REPLACE INTO rooms (id, status, match_id, created, updated, doc) VALUES (?, ?, ?, ?, ?, ?)",
+                            (room_id, status, None if match is None else match.id, created, time.time(), json.dumps(doc, separators=(",", ":"))))
+
+    def open_rooms(self) -> list[dict[str, Any]]:
+        """The rooms that were not closed, newest first: ``{"id", "match", "updated", "doc"}``; ``doc`` is ``None`` when it is not valid JSON."""
+        out = []
+        for row in self.db.rows("SELECT id, match_id, updated, doc FROM rooms WHERE status != 'closed' ORDER BY updated DESC"):
+            try:
+                doc = json.loads(row["doc"])
+            except ValueError:
+                doc = None
+            out.append({"id": row["id"], "match": row["match_id"], "updated": row["updated"], "doc": doc if isinstance(doc, dict) else None})
+        return out
+
+    def in_room(self, match_id: str) -> bool:
+        """Whether this saved match is an unfinished multiplayer match."""
+        return bool(self.db.scalar("SELECT 1 FROM matches WHERE id = ? AND hosted = 1 AND phase != 'over'", (match_id,)))
+
+    def close_room(self, room_id: str) -> None:
+        self.db.execute("UPDATE rooms SET status = 'closed', updated = ? WHERE id = ?", (time.time(), room_id))
+
+    def quarantine_room(self, room_id: str, reason: str) -> None:
+        """Move a room that cannot be restored aside, keeping its document and the reason."""
+        with self.db.transaction():
+            row = self.db.row("SELECT doc FROM rooms WHERE id = ?", (room_id,))
+            if row is not None:
+                self.db.execute("INSERT INTO quarantine (kind, key, reason, doc, at) VALUES ('room', ?, ?, ?, ?)", (room_id, reason[:500], row["doc"], time.time()))
+                self.db.execute("DELETE FROM rooms WHERE id = ?", (room_id,))
+
     def scoreboard(self) -> dict[str, Any]:
         """Finished games grouped by who played whom: wins for each seat's kind, draws, and the average length."""
-        rows = self.db.rows("SELECT mode, seat0, seat1, winner, reason, turns FROM matches WHERE phase = 'over'")
+        rows = self.db.rows("SELECT mode, seat0, seat1, winner, reason, turns FROM matches WHERE phase = 'over' AND COALESCE(reason, '') != 'terminated'")
         groups: dict[str, dict[str, Any]] = {}
         for r in rows:
             a, b = sorted((r["seat0"], r["seat1"]))

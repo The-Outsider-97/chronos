@@ -13,7 +13,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: The-Outsider-97/SLAI
-          ref: 3c4d97ebc0eba531fb4ae8aad953f074cf652555
+          ref: 8b14b8719c6ae71e6bac93e15837e603ded1e0c8
           path: SLAI
           submodules: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -35,7 +35,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: The-Outsider-97/SLAI
-          ref: 3c4d97ebc0eba531fb4ae8aad953f074cf652555
+          ref: 8b14b8719c6ae71e6bac93e15837e603ded1e0c8
           path: SLAI
           submodules: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -61,11 +61,16 @@ jobs:
         run: |
           npm install --no-save --package-lock=false playwright@1.65.2
           npx playwright install --with-deps chromium
-      - name: Complete browser flows for all 24 configurations
+      - name: Complete browser flows for all 32 configurations
         working-directory: SLAI/applications/chronos
         env:
           SLAI_ROOT: ${{ github.workspace }}/SLAI
         run: node tests/e2e_client.mjs
+      - name: A multiplayer match between separate browsers over the network address
+        working-directory: SLAI/applications/chronos
+        env:
+          SLAI_ROOT: ${{ github.workspace }}/SLAI
+        run: node tests/e2e_multiplayer.mjs
       - name: Browser evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

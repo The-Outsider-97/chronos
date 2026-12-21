@@ -13,6 +13,20 @@ app:
   backups_kept: 8              # automatic database backups to keep
   npc_random_armies: false     # the scripted NPC plays the Classic army (6 Scouts, 2 Wardens); true = a random army per game
   seed: 0                      # 0 = a different seed every run; any other number makes the NPC and the SLAI player repeatable
+multiplayer:                   # used only while somebody hosts a match (Multiplayer in the game); Chronos itself stays on 127.0.0.1
+  port: 8790                   # where players join, on this computer's network address (another free port is used, and shown, when it is taken)
+  hostname: ""                 # a name that leads to this computer, if your network or certificate has one
+  tls_certificate: ""          # PEM files; with them players connect over https
+  tls_key: ""
+  allow_public: false          # true lets devices outside private networks connect; it has no effect without a TLS certificate
+  max_connections: 96
+  rooms_max: 4
+  pin_minutes: 30              # how long a PIN admits people
+  join_attempts: 8             # wrong PINs one device may enter per minute
+  room_attempts: 40            # wrong PINs from all devices in ten minutes before joining closes until the host makes a new PIN
+  session_hours: 12            # how long a player can come back to their seat
+  idle_hours: 12               # a room nobody uses is closed after this
+  ai_timeout_s: 20             # a SLAI seat that takes longer is played by the scripted opponent for that turn, and everybody is told
 slai:
   lookahead_turns: 2           # bounded simultaneous heuristic continuation; 1 disables the extra horizon
   samples: 28                  # opponent plans sampled per decision

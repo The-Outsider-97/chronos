@@ -1,13 +1,14 @@
-/** The flat board: tiles, pieces, planned and revealed moves as arrows, and the controls for planning (click a piece then a tile, or drag a piece onto a tile).
- *  The person always sits at the bottom: playing Player 1 turns the board half a turn. What is shown and what a click does live in ``board-model.ts``, which the 3D
+/** The flat board: tiles, pieces, planned and revealed moves as arrows, and the controls for planning (tap a piece then a tile, or drag a piece onto a tile with a mouse, pen or finger).
+ *  The person always sits at the bottom, and the shared screen of a hosted match has Player 1 on the left (``viewTurn``). What is shown and what a click does live in ``board-model.ts``, which the 3D
  *  board shares; nothing here decides anything, and the server re-checks every plan. */
 import { h, s } from "../../../tools/web/src/dom.js";
 import type { App } from "./app.js";
 import type { Arrow, BoardModel } from "./board-model.js";
-import { KINDS, KIND_SYMBOL, coreModifier, indexOf, tileOf, viewFlip } from "./logic.js";
+import { KINDS, KIND_SYMBOL, coreModifier, edgeLabels, fromDisplay, indexOf, tileOf, toDisplay, viewTurn, type Turn } from "./logic.js";
 import type { Piece } from "./types.js";
 
-const COLS = "ABCDEFGHIJKLMNO";
+/** A piece being dragged, from where the pointer went down. */
+interface Drag { id: string; pointer: number; x: number; y: number; moved: boolean }
 
 export class Board {
   readonly el: HTMLElement;
@@ -21,7 +22,9 @@ export class Board {
   private cells: HTMLButtonElement[] = [];
   private pieces = new Map<string, HTMLElement>();
   private builtSize = 0;
-  private builtFlip = false;
+  private builtTurn: Turn = 0;
+  private drag: Drag | null = null;
+  private dragged = false;                              // the click that follows a drag is not a click
   private focusAt = 0;
 
   constructor(private readonly app: App, private readonly model: BoardModel) {
@@ -36,15 +39,14 @@ export class Board {
     this.el = h("div", { class: "board-wrap" }, this.top, this.bottom, this.left, this.right, frame);
   }
 
-  private get flip(): boolean { return viewFlip(this.app.viewer); }
+  private get turn(): Turn { return viewTurn(this.app.viewer, this.app.shared); }
   private display(index: number): { row: number; col: number } {
-    const size = this.app.size;
-    const { row, col } = tileOf(size, index);
-    return this.flip ? { row: size - 1 - row, col: size - 1 - col } : { row, col };
+    const { row, col } = tileOf(this.app.size, index);
+    return toDisplay(this.app.size, this.turn, row, col);
   }
   private fromDisplay(row: number, col: number): number {
-    const size = this.app.size;
-    return this.flip ? indexOf(size, size - 1 - row, size - 1 - col) : indexOf(size, row, col);
+    const t = fromDisplay(this.app.size, this.turn, row, col);
+    return indexOf(this.app.size, t.row, t.col);
   }
 
   // ------------------------------------------------------------------------------------------------------------------------------------ building
@@ -52,7 +54,8 @@ export class Board {
     const size = this.app.size;
     const model = this.model;
     this.builtSize = size;
-    this.builtFlip = this.flip;
+    this.builtTurn = this.turn;
+    this.grid.dataset["turn"] = String(this.turn);
     this.cells = [];
     this.pieces.clear();
     this.units.replaceChildren();
@@ -67,7 +70,7 @@ export class Board {
         const mod = coreModifier(size, tile);
         const homeRow = tileOf(size, tile).row;
         const rows = this.app.match?.rules.deploymentRows ?? 1;
-        const home = homeRow < rows ? " home-0" : homeRow >= size - rows ? " home-1" : "";
+        const home = homeRow < rows ? ` home-0${homeRow === 0 ? " outer" : ""}` : homeRow >= size - rows ? ` home-1${homeRow === size - 1 ? " outer" : ""}` : "";
         const cell: HTMLButtonElement = h("button", {
           class: `cell${(r + c) % 2 ? " alt" : ""}${mod ? " core" : ""}${mod === 2 ? " centre" : ""}${home}`, type: "button", tabIndex: -1,
           attrs: { role: "gridcell" }, data: { tile: String(tile) },
@@ -75,8 +78,6 @@ export class Board {
             click: () => model.tileClick(tile),
             keydown: (event) => this.keyNav(event, r, c),
             focus: () => { this.focusAt = r * size + c; },
-            dragover: (event) => { if (model.droppable(tile)) event.preventDefault(); },
-            drop: (event) => { event.preventDefault(); const id = event.dataTransfer?.getData("text/plain"); if (id) model.drop(id, tile); },
             contextmenu: (event) => { event.preventDefault(); model.unplan(tile); },
           },
         });
@@ -86,10 +87,8 @@ export class Board {
       this.grid.appendChild(row);
     }
     this.cells[this.focusAt < this.cells.length ? this.focusAt : 0]?.setAttribute("tabindex", "0");
-    const letters = (flip: boolean): string[] => Array.from({ length: size }, (_, k) => COLS[flip ? size - 1 - k : k] ?? "");
-    const numbers = (flip: boolean): string[] => Array.from({ length: size }, (_, k) => String(flip ? size - k : k + 1));
-    for (const el of [this.top, this.bottom]) el.replaceChildren(...letters(this.flip).map((t) => h("span", { text: t })));
-    for (const el of [this.left, this.right]) el.replaceChildren(...numbers(this.flip).map((t) => h("span", { text: t })));
+    for (const el of [this.top, this.bottom]) el.replaceChildren(...edgeLabels(size, this.turn, "col").map((t) => h("span", { text: t })));
+    for (const el of [this.left, this.right]) el.replaceChildren(...edgeLabels(size, this.turn, "row").map((t) => h("span", { text: t })));
   }
 
   private pieceEl(piece: Piece): HTMLElement {
@@ -100,21 +99,61 @@ export class Board {
     el = h("div", {
       class: `piece p${piece.side} ${piece.kind}`, data: { id: piece.id },
       on: {
-        click: (event) => { event.stopPropagation(); const at = model.tiles.size ? [...model.tiles.entries()].find(([, p]) => p.id === piece.id)?.[0] : undefined; if (at !== undefined) model.tileClick(at); },
-        dragstart: (event) => {
-          if (!this.app.canInteract || this.app.viewer !== piece.side) { event.preventDefault(); return; }
-          event.dataTransfer?.setData("text/plain", piece.id);
-          if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
-          this.app.selected = piece.id;
-          this.refreshCells();
+        click: (event) => { event.stopPropagation(); if (this.dragged) { this.dragged = false; return; } const at = model.tiles.size ? [...model.tiles.entries()].find(([, p]) => p.id === piece.id)?.[0] : undefined; if (at !== undefined) model.tileClick(at); },
+        pointerdown: (event) => {
+          this.dragged = false;
+          if (event.button !== 0 || !event.isPrimary || !this.app.canInteract || this.app.viewer !== piece.side) return;
+          (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+          this.drag = { id: piece.id, pointer: event.pointerId, x: event.clientX, y: event.clientY, moved: false };
         },
-        dragend: () => { this.refreshCells(); },
+        pointermove: (event) => this.dragMove(event),
+        pointerup: (event) => this.dragEnd(event, true),
+        pointercancel: (event) => this.dragEnd(event, false),
         contextmenu: (event) => { event.preventDefault(); this.app.draft.remove(piece.id); this.app.changed(); },
       },
     }, h("span", { class: "ring" }, dot));
     this.units.appendChild(el);
     this.pieces.set(piece.id, el);
     return el;
+  }
+
+  /** Dragging uses pointer events, so it is the same for a mouse, a pen and a finger. */
+  private dragMove(event: PointerEvent): void {
+    const d = this.drag;
+    const el = d ? this.pieces.get(d.id) : undefined;
+    if (!d || !el || event.pointerId !== d.pointer) return;
+    const dx = event.clientX - d.x, dy = event.clientY - d.y;
+    if (!d.moved) {
+      if (Math.hypot(dx, dy) < 6) return;
+      d.moved = true;
+      el.classList.add("dragging");
+      this.app.selected = d.id;
+      this.refreshCells();
+    }
+    el.style.translate = `${dx}px ${dy}px`;
+    const over = this.tileAt(event.clientX, event.clientY);
+    for (const cell of this.cells) cell.classList.toggle("over", over !== null && Number(cell.dataset["tile"]) === over && this.model.droppable(over));
+  }
+  private dragEnd(event: PointerEvent, dropped: boolean): void {
+    const d = this.drag;
+    if (!d || event.pointerId !== d.pointer) return;
+    this.drag = null;
+    if (!d.moved) return;
+    this.dragged = true;
+    window.setTimeout(() => { this.dragged = false; }, 0);
+    const el = this.pieces.get(d.id);
+    el?.classList.remove("dragging");
+    el?.style.removeProperty("translate");
+    for (const cell of this.cells) cell.classList.remove("over");
+    const tile = dropped ? this.tileAt(event.clientX, event.clientY) : null;
+    if (tile === null || !this.app.canInteract) { this.app.selected = null; this.app.changed(); return; }
+    this.model.drop(d.id, tile);
+  }
+  /** The tile under a point of the window. */
+  private tileAt(x: number, y: number): number | null {
+    const box = this.grid.getBoundingClientRect(), size = this.app.size;
+    const row = Math.floor(((y - box.top) / box.height) * size), col = Math.floor(((x - box.left) / box.width) * size);
+    return row >= 0 && col >= 0 && row < size && col < size ? this.fromDisplay(row, col) : null;
   }
 
   private keyNav(event: KeyboardEvent, r: number, c: number): void {
@@ -154,7 +193,7 @@ export class Board {
     const app = this.app;
     if (!app.match) { this.el.classList.add("empty"); return; }
     this.el.classList.remove("empty");
-    if (this.builtSize !== app.size || this.builtFlip !== this.flip) this.build();
+    if (this.builtSize !== app.size || this.builtTurn !== this.turn) this.build();
     const shown = this.model.sync();
     const selecting = app.canInteract;
     for (const piece of shown) {
@@ -178,7 +217,6 @@ export class Board {
       el.classList.toggle("own", own);
       el.classList.toggle("selected", app.selected === piece.id);
       el.classList.toggle("planned", planned);
-      el.draggable = selecting && own && !gone;
       el.classList.toggle("pickable", selecting && own && !gone);
       el.setAttribute("aria-hidden", "true");
     }
@@ -196,10 +234,15 @@ export class Board {
       const len = Math.hypot(x2 - x1, y2 - y1) || 1;
       const sx = x1 + ((x2 - x1) / len) * 0.3, sy = y1 + ((y2 - y1) / len) * 0.3;
       const ex = x2 - ((x2 - x1) / len) * 0.3, ey = y2 - ((y2 - y1) / len) * 0.3;
-      const kind = a.state === "revealed" ? "hint" : `p${a.side}`;
+      const hint = a.state === "revealed";
+      const kind = hint ? "hint" : `p${a.side}`;
       const failed = a.outcome && a.outcome !== "moved";
+      this.overlay.appendChild(s("line", { class: `arrow-case ${a.state}`, attrs: { x1: sx, y1: sy, x2: ex, y2: ey } }));
       this.overlay.appendChild(s("line", { class: `arrow ${kind} ${a.state}${failed ? " failed" : ""}`, attrs: { x1: sx, y1: sy, x2: ex, y2: ey, "marker-end": `url(#head-${kind})` } }));
-      const label = s("text", { class: `slot-label ${kind}`, attrs: { x: (x1 + x2) / 2, y: (y1 + y2) / 2 + 0.1, "text-anchor": "middle" } });
+      const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;                                          // the slot number: on a disc for Player 1, on a square for Player 2
+      this.overlay.appendChild(a.side === 0 || hint ? s("circle", { class: `slot-badge ${kind} ${a.state}`, attrs: { cx: mx, cy: my, r: 0.19 } })
+        : s("rect", { class: `slot-badge ${kind} ${a.state}`, attrs: { x: mx - 0.17, y: my - 0.17, width: 0.34, height: 0.34 } }));
+      const label = s("text", { class: `slot-label ${kind}`, attrs: { x: mx, y: my + 0.095, "text-anchor": "middle" } });
       label.textContent = String(a.slot + 1);
       this.overlay.appendChild(label);
     }

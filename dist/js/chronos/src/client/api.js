@@ -1,4 +1,4 @@
-import { ApiError, createClient } from "../../../tools/web/src/api.js";
+import { ApiError, createClient, markerHeader, queryString } from "../../../tools/web/src/api.js";
 const client = createClient({ slug: "chronos" });
 export { ApiError };
 /** Every server operation Chronos uses, typed. */
@@ -32,3 +32,40 @@ export const api = {
     board: (style, size) => client.get(`/models/${style}/board/${size}`),
     pieces: (style) => client.get(`/models/${style}/pieces`),
 };
+/** What the host's own page can do with its rooms (only the local server has these). */
+export const rooms = {
+    overview: () => client.get("/rooms"),
+    create: (config) => client.post("/rooms", config),
+    recover: (id, address) => client.post(`/rooms/${id}/recover`, address ? { address } : {}),
+    configure: (id, config) => client.put(`/rooms/${id}/config`, config),
+    newPin: (id) => client.post(`/rooms/${id}/pin`),
+    person: (id, person, body) => client.post(`/rooms/${id}/people/${person}`, body),
+    act: (id, body) => client.post(`/rooms/${id}/action`, body),
+    end: (id) => client.del(`/rooms/${id}`),
+};
+/** What a player's device can do (only the table server on the network has these). */
+export const seat = {
+    hello: () => client.get("/table/hello"),
+    join: (body) => client.post("/table/join", body),
+    formations: () => client.get("/table/formations"),
+    command: (name, body) => client.post(`/table/${name}`, body),
+    played: (match, turns) => client.post("/table/played", { match, turns }),
+    advice: (match, turn) => client.post("/table/advice", { match, turn }),
+    leave: () => client.post("/table/leave"),
+};
+/** Ask a table for news and wait for the answer. Its own request because it must be possible to give up on one that hangs (a phone that slept, a network that went away). */
+export async function news(path, query, signal) {
+    let answer;
+    let status = 0;
+    try {
+        const response = await fetch(`/api${path}${queryString(query)}`, { headers: { Accept: "application/json", [markerHeader("chronos")]: "1" }, credentials: "same-origin", cache: "no-store", signal });
+        status = response.status;
+        answer = await response.json();
+    }
+    catch (cause) {
+        throw new ApiError(status, "offline", "The connection to the host was lost.", undefined, String(cause));
+    }
+    if (answer.ok && answer.data)
+        return answer.data;
+    throw new ApiError(status, answer.error?.code ?? "http_error", answer.error?.message ?? `The host answered ${status}.`, answer.error?.hint, answer.error?.details);
+}

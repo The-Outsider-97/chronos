@@ -11,14 +11,14 @@ import threading
 import time
 import uuid
 from collections import OrderedDict
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from ..tools import slai
 from ..tools.config import Field, load_section
 from ..tools.desktop import announce_error
-from ..tools.errors import AppError, BadRequest, Conflict, DependencyMissing, NotFound, StartupError
+from ..tools.errors import AppError, BadRequest, Conflict, DependencyMissing, Forbidden, NotFound, StartupError
 from ..tools.server import Identity, LocalServer, ServerOptions, add_server_arguments, listen, refuse_remote_host, serve
 from ..tools.storage import Prefs, default_data_dir
 from . import __version__
@@ -31,6 +31,7 @@ from .heur import STYLE_LABELS
 from .knowledge import TacticStore, load_library
 from .learner import ChronosLearner
 from .match import DEPLOYMENT, CHOICE, MODE_LABELS, MODES, OVER, PLANNING, Match, describe_turn, seats_for
+from .multiplayer import Hub, Limits
 from .npc import LEVELS, Npc, public_levels
 from .seeds import STREAM, decision_seed
 from .preferences import DEFAULTS, PREF_SCHEMA, THINK_MS
@@ -44,6 +45,10 @@ FIELDS = {"port": Field(DEFAULT_PORT, 1024, 65535), "max_request_bytes": Field(1
           "seed": Field(0, 0, 2**31 - 1)}
 SLAI_FIELDS = {"samples": Field(28, 4, 200), "per_style": Field(5, 1, 20), "lookahead_turns": Field(2, 1, 2), "style_bonus": Field(0.07, 0.0, 1.0, float), "override_margin": Field(0.12, 0.0, 2.0, float),
                "learning_min_episodes": Field(4, 1, 100), "learning_max_episodes": Field(8, 1, 400), "governor": Field(True, kind=bool)}
+MULTIPLAYER_FIELDS = {"port": Field(8790, 1024, 65535), "hostname": Field("", kind=str), "tls_certificate": Field("", kind=str), "tls_key": Field("", kind=str),
+                      "allow_public": Field(False, kind=bool), "max_connections": Field(96, 8, 512), "rooms_max": Field(4, 1, 16), "pin_minutes": Field(30, 1, 1440),
+                      "join_attempts": Field(8, 3, 60), "room_attempts": Field(40, 5, 1000), "session_hours": Field(12, 1, 72), "idle_hours": Field(12, 1, 168),
+                      "ai_timeout_s": Field(20, 2, 120)}
 
 
 @dataclass
@@ -63,6 +68,7 @@ class Settings:
     tactical_delays: bool = False
     max_delays: int = 1
     npc_random_armies: bool = False
+    multiplayer: dict[str, Any] = field(default_factory=dict)
     note: str | None = None
 
 
@@ -70,7 +76,8 @@ def load_settings(config: str | None = None, data_dir: str | None = None, port: 
     path = Path(config) if config else HERE / "configs" / "config.yaml"
     values, note = load_section(path, "app", FIELDS, label="Chronos configuration", overrides={"port": port})
     slai_values, _ = load_section(path, "slai", SLAI_FIELDS, label="Chronos SLAI configuration")
-    return Settings(slai=slai_values, data_dir=Path(data_dir) if data_dir else default_data_dir(SLUG, TITLE), config_path=path, note=note, **values)
+    multiplayer, _ = load_section(path, "multiplayer", MULTIPLAYER_FIELDS, label="Chronos multiplayer configuration")
+    return Settings(slai=slai_values, multiplayer=multiplayer, data_dir=Path(data_dir) if data_dir else default_data_dir(SLUG, TITLE), config_path=path, note=note, **values)
 
 
 def rule_error(exc: R.RuleError) -> BadRequest:
@@ -107,6 +114,7 @@ class ChronosApp:
                               override_margin=settings.slai["override_margin"], lookahead_turns=settings.slai.get("lookahead_turns", 2),
                               governor=bool(settings.slai.get("governor", True)) and not settings.seed)     # a fixed seed asks for repeatable play: effort then never depends on timing
             self.brain = SlaiBrain(self.bridge, self.learner, self.tactics, ModelBook(self.store.load_model, self.store.save_model, self.store.quarantine_model), cfg, seed=seed)
+        self.hub = Hub(self, Limits(**{k: v for k, v in settings.multiplayer.items() if k in Limits.__dataclass_fields__}))      # hosts nothing until the person opens a room
         self.matches: OrderedDict[str, Match] = OrderedDict()
         self.npcs: dict[tuple[str, int], Npc] = {}
         self.pending: dict[tuple[str, int], dict[str, Any]] = {}
@@ -165,6 +173,13 @@ class ChronosApp:
             if m is None:
                 raise NotFound("That game does not exist.", hint="Start a new game.")
             self._remember(m)
+        return self.solo(m)
+
+    @staticmethod
+    def solo(m: Match) -> Match:
+        """An unfinished multiplayer match is not a game of this computer: its secrets belong to the players, so only its room may show or change it."""
+        if m.hosted and not m.over:
+            raise Forbidden("That match is being played in a multiplayer room.", hint="Open Multiplayer to manage it.")
         return m
 
     def current_match(self) -> Match | None:
@@ -172,9 +187,32 @@ class ChronosApp:
             return None
         try:
             return self.get(self.current)
-        except (NotFound, BadRequest):                                       # gone, or saved in a form that cannot be restored (quarantined by ``get``)
+        except (NotFound, BadRequest, Forbidden):                                       # gone, or saved in a form that cannot be restored (quarantined by ``get``)
             self.current = None
             return None
+
+    def match_rules(self, body: dict[str, Any]) -> R.Rules:
+        """The rules a new match is played by: what ``body`` chooses, the configured defaults for the rest, validated by the rules engine (``RuleError``)."""
+        cavalry = body.get("cavalry", False)
+        if type(cavalry) is not bool:
+            raise R.RuleError("cavalry", "The Cavalry option is true or false.")
+        rules = R.Rules(size=body["size"], moves_per_turn=body.get("movesPerTurn", self.settings.moves_per_turn), win_points=body.get("winPoints", self.settings.win_points),
+                        max_turns=body.get("maxTurns", self.settings.max_turns), tactical_delays=body.get("tacticalDelays", self.settings.tactical_delays),
+                        max_delays=self.settings.max_delays, cavalry=cavalry)                  # a new match always fields the board's full capacity
+        rules.validate_new_match()
+        return rules
+
+    def computer_deployment(self, m: Match, side: int) -> tuple[list[int], R.Army]:
+        """The army and formation of a computer seat (from the match's seed and, for SLAI, what it has learned; never from the other side's deployment)."""
+        if m.kind(side) == "slai" and self.brain is not None:
+            foe = m.seats[1 - side]
+            opponent = "player" if foe["kind"] == "player" else f"npc:{foe.get('level', 'veteran')}" if foe["kind"] == "npc" else "slai"
+            army, key = self.brain.select_deployment(m.rules, side, opponent, m.seed)
+        else:
+            pick = random.Random(decision_seed(m.seed, "npc", 0, side, "formation"))
+            key = pick.choice(R.FORMATION_NAMES[:-1])
+            army = pick.choice(R.army_options(m.rules)) if self.settings.npc_random_armies else R.CLASSIC_ARMY     # the NPC plays six Scouts, no Cavalry, unless configured otherwise
+        return R.formation_tiles(m.rules, side, key, army), army
 
     def new_match(self, body: dict[str, Any]) -> Match:
         p = {**DEFAULTS, **self.prefs.snapshot()}
@@ -186,13 +224,7 @@ class ChronosApp:
             raise BadRequest("'side' and 'size' must be whole numbers.")
         try:
             seats = seats_for(mode, side, level)
-            cavalry = body.get("cavalry", False)
-            if type(cavalry) is not bool:
-                raise R.RuleError("cavalry", "The Cavalry option is true or false.")
-            rules = R.Rules(size=size, moves_per_turn=body.get("movesPerTurn", self.settings.moves_per_turn), win_points=self.settings.win_points,
-                            max_turns=self.settings.max_turns, tactical_delays=body.get("tacticalDelays", self.settings.tactical_delays), max_delays=self.settings.max_delays,
-                            cavalry=cavalry)                                  # a new match always fields the board's full capacity
-            rules.validate_new_match()
+            rules = self.match_rules({**{k: body[k] for k in ("movesPerTurn", "tacticalDelays", "cavalry") if k in body}, "size": size})
             if level not in LEVELS:
                 raise R.RuleError("npc_level", f"NPC level is one of {', '.join(LEVELS)}.")
         except R.RuleError as exc:
@@ -208,17 +240,8 @@ class ChronosApp:
             m = Match(uuid.uuid4().hex[:12], mode, rules, seats, seed)
             m.begin_deployment()
             for s in (0, 1):
-                if seats[s]["kind"] == "npc":
-                    self._npc(m, s)
-                    pick = random.Random(decision_seed(seed, "npc", 0, s, "formation"))
-                    key = pick.choice(R.FORMATION_NAMES[:-1])
-                    army = pick.choice(R.army_options(rules)) if self.settings.npc_random_armies else R.CLASSIC_ARMY     # the NPC plays six Scouts, no Cavalry, unless configured otherwise
-                    m.submit_formation(s, R.formation_tiles(rules, s, key, army), army)
-                elif seats[s]["kind"] == "slai" and self.brain is not None:
-                    foe = seats[1 - s]
-                    opponent = "player" if foe["kind"] == "player" else f"npc:{foe.get('level', 'veteran')}" if foe["kind"] == "npc" else "slai"
-                    army, key = self.brain.select_deployment(rules, s, opponent, seed)
-                    m.submit_formation(s, R.formation_tiles(rules, s, key, army), army)
+                if seats[s]["kind"] != "player":
+                    m.submit_formation(s, *self.computer_deployment(m, s))
             self._remember(m)
             self.current = m.id
             self.store.save_match(m)
@@ -312,6 +335,11 @@ class ChronosApp:
             return self.advance(m)
 
     def human_deployment(self, m: Match, side: int, body: dict[str, Any]) -> None:
+        self.commit_deployment(m, side, body)
+        self.store.save_match(m)
+
+    @staticmethod
+    def commit_deployment(m: Match, side: int, body: dict[str, Any]) -> None:
         if m.kind(side) != "player":
             raise Conflict("That seat is not played by a person.")
         if body.get("confirmed") is not True:
@@ -323,7 +351,6 @@ class ChronosApp:
             m.submit_formation(side, tiles, army)
         except R.RuleError as exc:
             raise rule_error(exc) from exc
-        self.store.save_match(m)
 
     def human_choice(self, m: Match, side: int, choice: str) -> list[dict[str, Any]]:
         with self.lock:
@@ -363,11 +390,47 @@ class ChronosApp:
 
     def remove(self, match_id: str) -> None:
         with self.lock:
+            if self.store.in_room(match_id):
+                raise Forbidden("That match is being played in a multiplayer room.", hint="End it from the room.")
             self.matches.pop(match_id, None)
             if not self.store.delete_match(match_id):
                 raise NotFound("That game does not exist.")
             if self.current == match_id:
                 self.current = None
+
+    # ------------------------------------------------------------------------------------------------------------------ computer seats of multiplayer rooms
+    def hosted_decision(self, view: Match, side: int) -> tuple[Any, dict[str, Any] | None]:
+        """What the computer in ``side`` of a multiplayer match does now, and the note that explains it. ``view`` is ``Match.observation(side)``, so nothing hidden can be
+        used. A scripted seat needs no shared state; only SLAI's thinking takes the application lock."""
+        if view.kind(side) == "npc":
+            level = view.seats[side].get("level", "veteran")
+            npc = Npc(level, view.seed + side, stream=view.npc_stream)
+            if view.phase == DEPLOYMENT:
+                return self.computer_deployment(view, side), None
+            if view.phase == CHOICE:
+                return npc.choose(view.state, side), None
+            return npc.plan(view.state, side), {"kind": "npc", "level": level}
+        with self.lock:
+            if view.phase == DEPLOYMENT:
+                return self.computer_deployment(view, side), None
+            if view.phase == CHOICE:
+                return self._ai_choice(view, side), None
+            plan = self._ai_plan(view, side)
+            return plan, self.pending.pop((view.id, side), None)
+
+    def hosted_observe(self, m: Match, record: dict[str, Any]) -> None:
+        """Let the SLAI player learn from a resolved (so public) turn of a multiplayer match."""
+        with self.lock:
+            if self.brain is not None:
+                self.brain.observe(m, record)
+
+    def hosted_finish(self, m: Match, abandoned: bool) -> None:
+        with self.lock:
+            if self.brain is not None:
+                if abandoned:
+                    self.brain.abandon(m)
+                else:
+                    self.brain.finish(m)
 
     # ------------------------------------------------------------------------------------------------------------------ views
     def view(self, m: Match, viewer: int | None = None, history_from: int = 0) -> dict[str, Any]:
@@ -384,23 +447,37 @@ class ChronosApp:
             if p["learning"] != self.learner.mode:
                 self.learner.set_mode(p["learning"])
 
-    def bootstrap(self) -> dict[str, Any]:
-        p = {**DEFAULTS, **self.prefs.snapshot()}
-        cur = self.current_match()
-        return {"app": {"name": TITLE, "version": __version__, "slai": slai.status(self.root)}, "prefs": p, "recovered": self.prefs.recovered, "restored": self.restored,
-                "modes": [{"key": k, "label": MODE_LABELS[k]} for k in MODES], "npcLevels": public_levels(), "sizes": list(R.SIZES), "styles": [{"key": k, "label": v} for k, v in STYLE_LABELS.items()],
-                  "boards": [{"size": n, "capacity": R.army_capacity(n), "rows": R.deployment_rows(n), "cavalry": n in R.CAVALRY_SIZES} for n in R.SIZES],
-                  "rules": {"version": R.RULES_VERSION, "movesPerTurn": self.settings.moves_per_turn, "winPoints": self.settings.win_points, "maxTurns": self.settings.max_turns,
+    @staticmethod
+    def formation_options(rules: R.Rules, side: int) -> dict[str, Any]:
+        """Every army and predefined formation ``side`` may choose under ``rules`` (public knowledge; what a person chose is not in it)."""
+        return {"armies": [{"scouts": s, "cavalry": c, "wardens": rules.capacity - 1 - s - c, "label": R.army_label(rules.capacity, (s, c)),
+                            "kinds": [R.KIND_NAMES[k] for k in R.army_kinds(rules.capacity, s, c)],
+                            "predefined": [{"key": key, "label": label, "pieces": R.formation_view(rules, side, R.formation_tiles(rules, side, key, (s, c)))}
+                                           for key, label in zip(R.FORMATION_NAMES[:-1], R.FORMATION_LABELS[:-1])]} for s, c in R.army_options(rules)],
+                "zone": list(R.deployment_zone(rules, side)), "capacity": rules.capacity, "rows": rules.rows, "cavalry": rules.cavalry}
+
+    def public_boot(self) -> dict[str, Any]:
+        """What any client needs to draw the game: no preferences, paths, agents or saved games (a multiplayer device gets exactly this)."""
+        return {"app": {"name": TITLE, "version": __version__}, "npcLevels": public_levels(), "sizes": list(R.SIZES), "styles": [{"key": k, "label": v} for k, v in STYLE_LABELS.items()],
+                "boards": [{"size": n, "capacity": R.army_capacity(n), "rows": R.deployment_rows(n), "cavalry": n in R.CAVALRY_SIZES} for n in R.SIZES],
+                "rules": {"version": R.RULES_VERSION, "movesPerTurn": self.settings.moves_per_turn, "winPoints": self.settings.win_points, "maxTurns": self.settings.max_turns,
                           "values": list(R.VALUE), "scoreValues": list(R.SCORE_VALUE),
                           "movementLimits": list(R.MATCH_MOVE_LIMITS), "tacticalDelays": self.settings.tactical_delays, "maxDelays": self.settings.max_delays,
                           "formations": [{"key": key, "label": label} for key, label in zip(R.FORMATION_NAMES, R.FORMATION_LABELS)],
                           "kinds": list(R.KIND_NAMES), "armyLimits": {"scoutsMin": R.ARMY_SCOUTS[0], "scoutsMax": R.ARMY_SCOUTS[-1], "cavalryMax": R.CAVALRY_MAX},
                           "classicScouts": R.CLASSIC_SCOUTS, "classicArmy": list(R.CLASSIC_ARMY), "npcRandomArmies": self.settings.npc_random_armies},
-                "slai": {"available": self.brain is not None, "learning": self.learner.status(), "agents": self.bridge.status() if self.brain is not None else None},
-                "current": None if cur is None else cur.summary(), "storage": {"dataDir": str(self.settings.data_dir)}, "limits": {"maxAutoTurns": self.settings.max_auto_turns},
                 "models": {"styles": model3d.styles(), "available": model3d.available()}}
 
+    def bootstrap(self) -> dict[str, Any]:
+        p = {**DEFAULTS, **self.prefs.snapshot()}
+        cur = self.current_match()
+        return {**self.public_boot(), "app": {"name": TITLE, "version": __version__, "slai": slai.status(self.root)}, "prefs": p, "recovered": self.prefs.recovered, "restored": self.restored,
+                "modes": [{"key": k, "label": MODE_LABELS[k]} for k in MODES],
+                "slai": {"available": self.brain is not None, "learning": self.learner.status(), "agents": self.bridge.status() if self.brain is not None else None},
+                "current": None if cur is None else cur.summary(), "storage": {"dataDir": str(self.settings.data_dir)}, "limits": {"maxAutoTurns": self.settings.max_auto_turns}}
+
     def close(self) -> None:
+        self.hub.close()
         try:
             if self.brain is not None and self.learner.active():
                 for m in list(self.matches.values()):
@@ -414,13 +491,16 @@ class ChronosApp:
 
 
 def build_server(settings: Settings, token: str, *, root: Path | None, client_dir: Path | None = None, host: str = "127.0.0.1", port_fallback: bool = False,
-                 bridge: SlaiBridge | None = None, start_agents: bool = True) -> tuple[LocalServer, ChronosApp]:
-    """The server and the application. ``bridge`` is a seam for tests; the application itself always uses the real one."""
+                 bridge: SlaiBridge | None = None, start_agents: bool = True, addresses: Any = None) -> tuple[LocalServer, ChronosApp]:
+    """The server and the application. ``bridge`` and ``addresses`` (this computer's network addresses) are seams for tests; the application itself always uses the real ones."""
+    from .lan import Network, NetworkSettings
     from .routes import router
 
     app = ChronosApp(settings, root, bridge=bridge, start_agents=start_agents)
     options = ServerOptions(token=token, client_dir=client_dir or HERE / "dist", host=host, port=settings.port, tools_web_dir=slai.applications_dir() / "tools" / "web",
                             asset_dirs=(HERE / "assets", slai.shared_assets_dir()), max_body_bytes=settings.max_request_bytes)
+    app.hub.network = Network(app, options.client_dir, slai.applications_dir() / "tools" / "web", options.asset_dirs,
+                              NetworkSettings(**{k: v for k, v in settings.multiplayer.items() if k in NetworkSettings.__dataclass_fields__}), addresses=addresses)
     try:
         server = listen(lambda port: LocalServer(app, Identity(SLUG, TITLE), router, replace(options, port=settings.port if port is None else port)), settings.port, fallback=port_fallback)
     except OSError:

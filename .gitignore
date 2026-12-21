@@ -224,3 +224,4 @@ __marimo__/
 
 # Isolated browser-verification outputs
 .e2e-artifacts/
+node_modules/

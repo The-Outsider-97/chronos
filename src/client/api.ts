@@ -1,6 +1,6 @@
-import { ApiError, createClient } from "../../../tools/web/src/api.js";
+import { ApiError, createClient, markerHeader, queryString } from "../../../tools/web/src/api.js";
 import type { BoardPack, ModelsInfo, PiecesPack } from "./model3d.js";
-import type { Advice, Bootstrap, FormationCatalog, Learning, MatchSummary, MatchView, NpcLevel, OpponentView, Played, PlanMove, Prefs, Scoreboard, Side, SlaiStatus } from "./types.js";
+import type { Advice, Bootstrap, FormationCatalog, Learning, Hello, MatchSummary, MatchView, NpcLevel, OpponentView, Overview, Played, PlanMove, Prefs, PublicBoot, RoomConfig, Scoreboard, Side, SlaiStatus, SyncAnswer } from "./types.js";
 
 const client = createClient({ slug: "chronos" });
 export { ApiError };
@@ -38,4 +38,40 @@ export const api = {
   board: (style: string, size: number) => client.get<BoardPack>(`/models/${style}/board/${size}`),
   pieces: (style: string) => client.get<PiecesPack>(`/models/${style}/pieces`),
 };
+
+/** What the host's own page can do with its rooms (only the local server has these). */
+export const rooms = {
+  overview: () => client.get<Overview>("/rooms"),
+  create: (config: Partial<RoomConfig> & { address?: string }) => client.post<SyncAnswer>("/rooms", config),
+  recover: (id: string, address?: string) => client.post<SyncAnswer>(`/rooms/${id}/recover`, address ? { address } : {}),
+  configure: (id: string, config: Partial<RoomConfig>) => client.put<unknown>(`/rooms/${id}/config`, config),
+  newPin: (id: string) => client.post<unknown>(`/rooms/${id}/pin`),
+  person: (id: string, person: string, body: { action: string; seat?: Side }) => client.post<unknown>(`/rooms/${id}/people/${person}`, body),
+  act: (id: string, body: { action: string; seat?: Side; swap?: boolean }) => client.post<unknown>(`/rooms/${id}/action`, body),
+  end: (id: string) => client.del<unknown>(`/rooms/${id}`),
+};
+
+/** What a player's device can do (only the table server on the network has these). */
+export const seat = {
+  hello: () => client.get<Hello>("/table/hello"),
+  join: (body: { pin: string; name: string; role: string }) => client.post<{ status: string; name: string; boot: PublicBoot }>("/table/join", body),
+  formations: () => client.get<FormationCatalog>("/table/formations"),
+  command: (name: string, body: Record<string, unknown>) => client.post<{ accepted: string; cursor: number; duplicate: boolean }>(`/table/${name}`, body),
+  played: (match: string, turns: number) => client.post<{ cursor: number }>("/table/played", { match, turns }),
+  advice: (match: string, turn: number) => client.post<Advice>("/table/advice", { match, turn }),
+  leave: () => client.post<unknown>("/table/leave"),
+};
+
+/** Ask a table for news and wait for the answer. Its own request because it must be possible to give up on one that hangs (a phone that slept, a network that went away). */
+export async function news(path: string, query: Record<string, string | number>, signal: AbortSignal): Promise<SyncAnswer> {
+  let answer: { ok?: boolean; data?: SyncAnswer; error?: { code?: string; message?: string; hint?: string; details?: unknown } };
+  let status = 0;
+  try {
+    const response = await fetch(`/api${path}${queryString(query)}`, { headers: { Accept: "application/json", [markerHeader("chronos")]: "1" }, credentials: "same-origin", cache: "no-store", signal });
+    status = response.status;
+    answer = await response.json() as typeof answer;
+  } catch (cause) { throw new ApiError(status, "offline", "The connection to the host was lost.", undefined, String(cause)); }
+  if (answer.ok && answer.data) return answer.data;
+  throw new ApiError(status, answer.error?.code ?? "http_error", answer.error?.message ?? `The host answered ${status}.`, answer.error?.hint, answer.error?.details);
+}
 export type { NpcLevel };

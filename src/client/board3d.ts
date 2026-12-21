@@ -9,16 +9,15 @@ import type { BoardModel } from "./board-model.js";
 import { FOV as _FOV, HOME, boardRay, clampView, frameFor, hitCylinder, hitSurface, project, tileAt, tileCentre, type Frame, type View } from "./camera3d.js";
 import type { BoardPack, PiecesPack } from "./model3d.js";
 import { Scene3D, type Instance, type Look, type Mark, type Ribbon, type Rgba, type SceneFrame } from "./scene3d.js";
-import { KIND_SYMBOL, indexOf, tileOf, tileName, viewFlip } from "./logic.js";
-import type { Piece } from "./types.js";
+import { boardColor, rgbOf } from "./colors.js";
+import { KIND_SYMBOL, edgeLabels, fromDisplay, indexOf, tileOf, toDisplay, viewTurn, type Turn } from "./logic.js";
+import type { Piece, Side } from "./types.js";
 
 void _FOV;
-const COLS = "ABCDEFGHIJKLMNO";
 const LOOKS: Record<string, Look> = {
   dark: { sky: [0.34, 0.37, 0.46], ground: [0.12, 0.13, 0.17], key: 0.78, keyDir: [-0.35, -0.45, 0.82], spec: 0.55 },
   rulebook: { sky: [0.46, 0.48, 0.52], ground: [0.22, 0.22, 0.24], key: 0.62, keyDir: [-0.35, -0.45, 0.82], spec: 0.35 },
 };
-const SIDE_COLOR: Rgba[] = [[0.30, 0.62, 1.0, 1], [0.96, 0.96, 0.98, 1]];
 const HINT: Rgba = [1.0, 0.82, 0.30, 1];
 const HOP = 0.38;
 
@@ -155,10 +154,11 @@ export class Board3D {
   }
 
   resetView(): void { this.view = { ...HOME }; this.request(); }
-  private zoom(k: number): void { this.view = clampView({ ...this.view, zoom: this.view.zoom * k }); this.request(); }
+  zoom(k: number): void { this.view = clampView({ ...this.view, zoom: this.view.zoom * k }); this.request(); }
 
   // ------------------------------------------------------------------------------------------------------------------------------------ pieces
-  private get flip(): boolean { return viewFlip(this.app.viewer); }
+  private get turn(): Turn { return viewTurn(this.app.viewer, this.app.shared); }
+  private sideColor(side: Side): Rgba { return [...rgbOf(boardColor(this.app.boardStyle, side).line), 1]; }
   private spot(tile: number): { x: number; y: number } { const t = tileOf(this.app.size, tile); return tileCentre(this.app.size, t.row, t.col); }
 
   /** Bring the animated pieces in line with what is shown: a piece whose tile changed hops there, one that left the board fades out. */
@@ -241,7 +241,7 @@ export class Board3D {
     if (this.ghost) instances.push({ shape: `${this.ghost.piece.kind}:${this.ghost.piece.side}`, x: this.ghost.x, y: this.ghost.y, z: bp.surfaceZ + 0.2, yaw: this.ghost.piece.side === 0 ? Math.PI : 0, scale: 1, alpha: 0.75 });
     const top = Math.max(...Object.values(pp.pieces).map((s) => s.top), pp.height) + bp.surfaceZ + HOP + 0.2;
     this.view = clampView(this.view);
-    const frame = frameFor(this.view, size, bp.frame, top, this.width / this.height, this.flip);
+    const frame = frameFor(this.view, size, bp.frame, top, this.width / this.height, this.turn);
     this.frame = frame;
     const look = LOOKS[app.boardStyle] ?? LOOKS["dark"] as Look;
     const sf: SceneFrame = { frame, surfaceZ: bp.surfaceZ, pieces: instances, ghost: null, marks: this.marks(size), arrows: this.ribbons(size), look };
@@ -253,7 +253,7 @@ export class Board3D {
   private marks(size: number): Mark[] {
     const out: Mark[] = [];
     const app = this.app;
-    const side = app.viewer ?? 0;
+    const own = this.sideColor(app.viewer ?? 0);
     const add = (tile: number, kind: Mark["kind"], color: Rgba, width?: number, scale = 0.96): void => {
       const at = this.spot(tile);
       out.push({ x: at.x, y: at.y, size: scale, kind, color, ...(width !== undefined ? { width } : {}) });
@@ -267,7 +267,7 @@ export class Board3D {
         else { add(tile, "fill", [0.30, 0.85, 0.50, 0.26]); add(tile, "dot", [0.35, 0.95, 0.60, 0.95]); }
         if (m.far) add(tile, "dash", [0.45, 0.85, 1.0, 1], 0.09);
       }
-      if (m.dest) { add(tile, "fill", [SIDE_COLOR[side]?.[0] ?? 1, SIDE_COLOR[side]?.[1] ?? 1, SIDE_COLOR[side]?.[2] ?? 1, 0.20]); add(tile, "ring", SIDE_COLOR[side] ?? HINT, 0.09); }
+      if (m.dest) { add(tile, "fill", [own[0], own[1], own[2], 0.20]); add(tile, "ring", own, 0.09); }
       if (m.from) add(tile, "ring", [1.0, 0.86, 0.32, 1], 0.12);
     }
     if (this.hoverTile !== null && this.hoverTile >= 0 && app.canPlan) add(this.hoverTile, "fill", [1, 1, 1, 0.10]);
@@ -284,7 +284,7 @@ export class Board3D {
       const len = Math.hypot(q.x - p.x, q.y - p.y) || 1;
       const ux = (q.x - p.x) / len, uy = (q.y - p.y) / len;
       const failed = !!a.outcome && a.outcome !== "moved";
-      const base = a.state === "revealed" ? HINT : SIDE_COLOR[a.side] ?? HINT;
+      const base = a.state === "revealed" ? HINT : this.sideColor(a.side);
       const alpha = a.state === "done" ? 0.55 : 0.95;
       const color: Rgba = failed ? [1.0, 0.35, 0.35, alpha] : [base[0], base[1], base[2], alpha];
       out.push({ from: [p.x + ux * 0.3, p.y + uy * 0.3], to: [q.x - ux * 0.3, q.y - uy * 0.3], width: a.state === "now" ? 0.11 : 0.08, head: 0.3, color, dashed: a.state === "revealed" || a.state === "planned" && failed });
@@ -300,22 +300,21 @@ export class Board3D {
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.clearRect(0, 0, w, hgt);
     const dark = this.app.boardStyle === "dark";
-    const flip = this.flip;
+    const turn = this.turn;
     const z = bp.surfaceZ;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.font = "600 12px system-ui, sans-serif";
     ctx.fillStyle = dark ? "rgba(205,214,232,0.78)" : "rgba(50,52,60,0.85)";
     const edge = size / 2 + bp.frame * 0.55;
+    const angle = -turn * Math.PI / 2, c = Math.cos(angle), s = Math.sin(angle);          // from the board as it is seen back to board coordinates
+    const near = edgeLabels(size, turn, "col"), left = edgeLabels(size, turn, "row");
     for (let k = 0; k < size; k++) {
-      const col = k, row = k;
-      const x = col - (size - 1) / 2, y = (size - 1) / 2 - row;
-      const nearY = flip ? edge : -edge;
-      const leftX = flip ? edge : -edge;
-      const a = project(frame, [x, nearY, z], w, hgt);
-      if (a.visible) ctx.fillText(COLS[col] ?? "", a.x, a.y);
-      const b = project(frame, [leftX, y, z], w, hgt);
-      if (b.visible) ctx.fillText(String(row + 1), b.x, b.y);
+      const along = k - (size - 1) / 2;
+      for (const [text, x, y] of [[near[k], along, -edge], [left[k], -edge, -along]] as const) {
+        const at = project(frame, [x * c - y * s, x * s + y * c, z], w, hgt);
+        if (at.visible) ctx.fillText(text ?? "", at.x, at.y);
+      }
     }
     // slot numbers at the middle of each arrow
     ctx.font = "700 11px system-ui, sans-serif";
@@ -324,10 +323,12 @@ export class Board3D {
       const p = tileCentre(size, f.row, f.col), q = tileCentre(size, t.row, t.col);
       const m = project(frame, [(p.x + q.x) / 2, (p.y + q.y) / 2, z + 0.03], w, hgt);
       if (!m.visible) continue;
-      ctx.beginPath(); ctx.arc(m.x, m.y, 9, 0, Math.PI * 2);
-      ctx.fillStyle = a.state === "revealed" ? "rgba(255,209,77,0.95)" : a.side === 0 ? "rgba(70,150,255,0.95)" : "rgba(240,240,245,0.95)";
-      ctx.fill();
-      ctx.fillStyle = a.side === 0 && a.state !== "revealed" ? "#fff" : "#10131a";
+      const color = boardColor(this.app.boardStyle, a.side), hint = a.state === "revealed";
+      ctx.beginPath();
+      if (a.side === 0 || hint) ctx.arc(m.x, m.y, 9, 0, Math.PI * 2); else ctx.rect(m.x - 8, m.y - 8, 16, 16);     // round for Player 1, square for Player 2
+      ctx.fillStyle = hint ? "#ffd14d" : color.line; ctx.fill();
+      ctx.lineWidth = 1.5; ctx.strokeStyle = "rgba(10,12,18,0.85)"; ctx.stroke();
+      ctx.fillStyle = hint ? "#10131a" : color.on;
       ctx.fillText(String(a.slot + 1), m.x, m.y + 0.5);
     }
     // piece badges
@@ -341,7 +342,7 @@ export class Board3D {
         const strategos = a.piece.kind === "strategos";
         ctx.beginPath(); ctx.arc(m.x, m.y, 8.5, 0, Math.PI * 2);
         ctx.fillStyle = "rgba(10,12,18,0.82)"; ctx.fill();
-        ctx.lineWidth = 1.5; ctx.strokeStyle = strategos ? "#ffcf4d" : a.piece.side === 0 ? "#5aa8ff" : "#f2f2f6"; ctx.stroke();
+        ctx.lineWidth = 1.5; ctx.strokeStyle = strategos ? "#ffcf4d" : boardColor(this.app.boardStyle, a.piece.side).line; ctx.stroke();
         ctx.fillStyle = strategos ? "#ffcf4d" : "#fff";
         ctx.fillText(KIND_SYMBOL[a.piece.kind], m.x, m.y + 0.5);
       }
@@ -437,24 +438,25 @@ export class Board3D {
   private key(e: KeyboardEvent): void {
     const n = this.app.size;
     if (this.cursor < 0) this.cursor = this.centreTile();
-    const up = this.flip ? 1 : -1, right = this.flip ? -1 : 1;
-    const delta: Record<string, [number, number]> = { ArrowUp: [up, 0], ArrowDown: [-up, 0], ArrowRight: [0, right], ArrowLeft: [0, -right] };
+    const delta: Record<string, [number, number]> = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowRight: [0, 1], ArrowLeft: [0, -1] };       // as the board is seen
     const d = delta[e.key];
     if (d) {
       e.preventDefault();
-      const t = tileOf(n, this.cursor);
-      this.cursor = indexOf(n, Math.min(n - 1, Math.max(0, t.row + d[0])), Math.min(n - 1, Math.max(0, t.col + d[1])));
+      const at = tileOf(n, this.cursor), seen = toDisplay(n, this.turn, at.row, at.col);
+      const t = fromDisplay(n, this.turn, Math.min(n - 1, Math.max(0, seen.row + d[0])), Math.min(n - 1, Math.max(0, seen.col + d[1])));
+      this.cursor = indexOf(n, t.row, t.col);
       this.say(); this.request();
     } else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); this.model.tileClick(this.cursor); this.say(); }
     else if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); this.model.unplan(this.cursor); }
     else if (e.key === "+" || e.key === "=") this.zoom(0.9);
     else if (e.key === "-") this.zoom(1.1);
     else if (e.key === "0") this.resetView();
-    void tileName;
   }
 
   dispose(): void {
     cancelAnimationFrame(this.raf);
+    this.active = false;
+    this.dead = true;
     this.observer?.disconnect();
     this.scene?.dispose();
     this.scene = null;

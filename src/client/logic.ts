@@ -33,9 +33,24 @@ export function scoreText(kind: Kind): string {
 }
 
 export interface Tile { row: number; col: number }
-/** Whether the board is turned half a turn so that the person's own pieces are at the bottom (near edge). Player 1 starts on row 0, the top of the unturned board,
- *  so a person playing Player 1 sees it turned; Player 2, and anyone watching, sees it as drawn in the rulebook (Player 1 on top). */
-export const viewFlip = (viewer: Side | null): boolean => viewer === 0;
+/** How the board is turned for whoever looks at it, in quarter turns counter-clockwise. Player 1 starts on row 0, the top of the unturned board, so a person playing
+ *  Player 1 sees it turned half a turn (their own pieces at the bottom, the near edge); Player 2, and anyone watching, sees it as drawn in the rulebook (Player 1 on top).
+ *  The shared screen of a hosted match is turned a quarter: Player 1's home on the left, Player 2's on the right. Only the picture turns: tiles keep their numbers and names. */
+export type Turn = 0 | 1 | 2 | 3;
+export const viewTurn = (viewer: Side | null, shared = false): Turn => shared ? 1 : viewer === 0 ? 2 : 0;
+/** Where a tile is drawn (row 0 at the top) on a board turned ``turn`` quarter turns, and back. */
+export function toDisplay(size: number, turn: Turn, row: number, col: number): Tile {
+  const n = size - 1;
+  return turn === 0 ? { row, col } : turn === 1 ? { row: n - col, col: row } : turn === 2 ? { row: n - row, col: n - col } : { row: col, col: n - row };
+}
+export const fromDisplay = (size: number, turn: Turn, row: number, col: number): Tile => toDisplay(size, ((4 - turn) % 4) as Turn, row, col);
+/** The coordinates written along an edge of the board as it is drawn: letters where columns run along it, numbers where rows do. */
+export function edgeLabels(size: number, turn: Turn, edge: "row" | "col"): string[] {
+  return Array.from({ length: size }, (_, k) => {
+    const t = edge === "col" ? fromDisplay(size, turn, 0, k) : fromDisplay(size, turn, k, 0);
+    return (turn % 2 === 0) === (edge === "col") ? COLS[t.col] ?? "" : String(t.row + 1);
+  });
+}
 export const tileOf = (size: number, index: number): Tile => ({ row: Math.floor(index / size), col: index % size });
 export const indexOf = (size: number, row: number, col: number): number => row * size + col;
 export const inside = (size: number, row: number, col: number): boolean => row >= 0 && col >= 0 && row < size && col < size;
@@ -230,7 +245,7 @@ const REASON_TEXT: Record<string, (target: string | null) => string> = {
   strategos: () => "the Strategos was eliminated", core: (t) => (t ? `held the core with ${t} or more points` : "held the core with at least the target number of points"),
   tiebreak_centre: (t) => `both reached ${t ? `${t} points` : "the target"}: the centre decided`,
   tiebreak_fewest: (t) => `both reached ${t ? `${t} points` : "the target"}: fewer pieces used decided`, sudden_death: () => "Sudden Death", turn_limit: () => "turn limit, decided on core points, centre, then material",
-  resigned: () => "the other side resigned", annihilation: () => "the other side has no pieces left", wipeout: () => "no pieces left on either side",
+  resigned: () => "the other side resigned", timeout: () => "the other side ran out of time", abandoned: () => "the other side left the match", terminated: () => "the host ended the match", annihilation: () => "the other side has no pieces left", wipeout: () => "no pieces left on either side",
   mutual_stop: () => "both Strategoi fell and both chose to stop", mutual_concede: () => "both Strategoi fell and the other side stopped", mutual_strategos: () => "both Strategoi fell in the same slot",
 };
 export function reasonText(reason: string, winPoints?: number | null): string {
