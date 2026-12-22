@@ -315,6 +315,7 @@ export class HostTable extends Table {
 
   configure(config: Partial<RoomConfig>): Promise<unknown> { return rooms.configure(this.id, config); }
   newPin(): Promise<unknown> { return this.run(() => rooms.newPin(this.id)); }
+  internet(open: boolean): Promise<unknown> { return this.run(() => rooms.internet(this.id, open)); }
   person(who: string, action: string, side?: Side): Promise<unknown> { return this.run(() => rooms.person(this.id, who, side === undefined ? { action } : { action, seat: side })); }
   act(action: string, more: { seat?: Side; swap?: boolean } = {}): Promise<unknown> { return this.run(() => rooms.act(this.id, { action, ...more })); }
   protected override end(why: Ended): void { this.room = null; this.admin = null; super.changed(); super.end(why); }          // open dialogs about the room close

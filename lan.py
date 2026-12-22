@@ -5,6 +5,9 @@ its own router, on one chosen address of this computer; it closes with the last 
 
 * **Reach.** It binds that one address, never "all interfaces", and drops connections from outside private networks. Serving the public internet needs an explicit setting
   *and* a TLS certificate: without TLS, what players send can be read by others on the same network.
+* **From afar.** When the host asks for it, a third listener (``RelayServer``) takes what an encrypted tunnel (``tunnel.py``) brings from the internet. It is bound to the
+  loopback interface, answers only for the tunnel's own host name, and counts every visitor by the address the relay reports. Joining there also needs the invitation key
+  that is part of the link.
 * **What exists there.** The joining page, its scripts, the shared stylesheet and artwork, the board models and the table API below. No other route, file or setting.
 * **Who is asking.** An HttpOnly, SameSite=Strict cookie set when somebody asks to join; seat and rights are looked up from it on every request (``multiplayer.py``).
 * **Which page is asking.** The ``Host`` header must be this address; changes also need the marker header and a matching ``Origin`` (cross-site requests and DNS rebinding).
@@ -28,11 +31,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 from urllib.parse import urlsplit
 
-from ..tools.errors import AppError, BadRequest, Conflict, NotFound, StartupError
+from ..tools.errors import AppError, BadRequest, Conflict, NotFound, StartupError, Unauthorized
 from ..tools.server import Identity, LocalServer, Request, Response, Router, ServerOptions, ok
 from ..tools.server.http import Handler
 from . import __version__
 from .multiplayer import CONTRACT, Hub, NotJoined, TooManyAttempts
+from .tunnel import Tunnel, TunnelProblem, find_program
 
 if TYPE_CHECKING:                                                    # pragma: no cover
     from .app import ChronosApp
@@ -46,6 +50,7 @@ JOIN_PAGE = "join.html"
 MAX_BODY = 16 * 1024
 REQUESTS_PER_S, REQUEST_BURST = 60.0, 300.0
 CONNECTIONS_PER_ADDRESS = 24
+INTERNAL = ("X-Chronos-Peer", "X-Chronos-Secure", "X-Chronos-Remote")      # facts the server adds for its handlers; whatever a client claims under these names is dropped
 
 
 # ---------------------------------------------------------------------------------------------------------------------- this computer's addresses
@@ -98,22 +103,41 @@ def lan_addresses(*, public: bool = False) -> list[dict[str, Any]]:
 # ---------------------------------------------------------------------------------------------------------------------- the server
 class TableHandler(Handler):
     server: "TableServer"
+    peer: str | None = None
+    asked = ""
     timeout = 30                                                     # seconds a connection may stay silent (waiting for news does not count: the server is the one writing)
 
     def _handle(self) -> None:
-        peer = str(self.client_address[0])
-        del self.headers["X-Chronos-Peer"]                           # whatever a client claims; handlers read the real address from here
-        self.headers["X-Chronos-Peer"] = peer
-        if not self.server.allow(peer):
-            self.close_connection = True
-            self._body_started, self._body_pending = False, False
-            return self._send(self._error(TooManyAttempts("Too many requests. Wait a moment.")))
-        parts = urlsplit(self.path)
-        if parts.path == "/":
-            self.path = "/"                                          # this server has no token exchange: a query on the page address means nothing
-        super()._handle()
+        self._body_started, self._body_pending = False, False
+        self.peer, self.asked = self.server.peer_of(self), self.path
+        if self.peer is None:
+            return self._refuse(Unauthorized("This address is not allowed"))
+        for name in INTERNAL:
+            del self.headers[name]
+        self.headers["X-Chronos-Peer"] = self.peer
+        self.headers["X-Chronos-Secure"] = "1" if self.server.scheme == "https" else "0"
+        self.headers["X-Chronos-Remote"] = "1" if self.server.remote else "0"
+        if not self.server.allow(self.peer) or not self.server.enter(self.peer):
+            return self._refuse(TooManyAttempts("Too many requests. Wait a moment."))
+        try:
+            if self.server.shut_out(self.peer, self.headers.get("Cookie", "")):
+                return self._refuse(Unauthorized("This device cannot connect right now."))
+            if urlsplit(self.path).path == "/":
+                self.path = "/"                                      # this server has no token exchange: a query on the page address means nothing
+            super()._handle()
+        finally:
+            self.server.leave(self.peer)
 
-    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = _handle
+    def _refuse(self, error: AppError) -> None:
+        self.close_connection = True
+        self._send(self._error(error))
+
+    def _send(self, resp: Response) -> None:
+        if resp.status in (400, 404, 405) and self.peer is not None:
+            self.server.refused(self.peer, self.command, self.asked)
+        super()._send(resp)
+
+    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = do_OPTIONS = _handle
 
     def _authorised(self) -> bool:
         return True                                                  # the page itself is public; every table route looks up the session cookie
@@ -135,13 +159,26 @@ class TableHandler(Handler):
         return self._file(self.server.client_dir, rel, "no-cache")
 
 
+def peer_key(address: str) -> str | None:
+    """What one visitor is counted by: an IPv4 address, or the /64 network one IPv6 connection usually owns. ``None`` when it is no address."""
+    try:
+        ip = ipaddress.ip_address(address.strip())
+    except ValueError:
+        return None
+    if isinstance(ip, ipaddress.IPv6Address):
+        return str(ip.ipv4_mapped) if ip.ipv4_mapped else str(ipaddress.ip_network((ip, 64), strict=False))
+    return str(ip)
+
+
 class TableServer(LocalServer):
+    remote = False
+    handler: type[TableHandler] = TableHandler
     allow_reuse_address = os.name == "posix"                         # on Windows it would let another program take the port
     request_queue_size = 64
 
     def __init__(self, hub: Hub, options: ServerOptions, *, names: tuple[str, ...] = (), tls: ssl.SSLContext | None = None, public: bool = False, max_connections: int = 96) -> None:
         super().__init__(hub, Identity("chronos", "Chronos"), table, options)
-        self.RequestHandlerClass = TableHandler
+        self.RequestHandlerClass = self.handler
         self.tls, self.public, self.max_connections = tls, public and tls is not None, max_connections
         self.scheme = "https" if tls else "http"
         self.allowed_hosts = {f"{name.lower()}:{self.port}" for name in (options.host, *names) if name}
@@ -154,6 +191,23 @@ class TableServer(LocalServer):
 
     def add_name(self, name: str) -> None:
         self.allowed_hosts = {*self.allowed_hosts, f"{name.lower()}:{self.port}"}
+
+    def peer_of(self, request: TableHandler) -> str | None:
+        """Who is asking, for every limit."""
+        return str(request.client_address[0])
+
+    def enter(self, peer: str) -> bool:
+        """Called around every request; here the connections themselves are already limited (``verify_request``)."""
+        return True
+
+    def leave(self, peer: str) -> None:
+        return None
+
+    def shut_out(self, peer: str, cookies: str) -> bool:
+        return False                                                 # a shared home network: one odd device must not lock out the sofa
+
+    def refused(self, peer: str, method: str, target: str) -> None:
+        return None
 
     def allow(self, peer: str) -> bool:
         """A token bucket per address."""
@@ -206,6 +260,67 @@ class TableServer(LocalServer):
         super().handle_error(request, client_address)
 
 
+class RelayHandler(TableHandler):
+    timeout = 120                                                    # the relay keeps idle connections for 90 s: it, not this side, closes them, so no request meets a closed one
+
+
+class RelayServer(TableServer):
+    """The players' server for what a tunnel brings from the internet. The relay is the only client; the visitor is in the header it sets."""
+
+    remote = True
+    handler = RelayHandler
+
+    def __init__(self, hub: Hub, options: ServerOptions, *, max_connections: int = 96) -> None:
+        super().__init__(hub, options, max_connections=max_connections)
+        self.scheme = "https"                                        # between the visitor and the relay, and between the relay and this computer
+        self.allowed_hosts = set()                                   # nobody, until the tunnel has a name
+        self.active: dict[str, int] = {}
+
+    def set_name(self, hostname: str) -> None:
+        self.allowed_hosts = {hostname.lower()}
+
+    def verify_request(self, request: Any, client_address: Any) -> bool:
+        peer = str(client_address[0])
+        with self.guard:
+            if peer != "127.0.0.1" or self.connections.get(peer, 0) >= self.max_connections:
+                return False
+            self.connections[peer] = self.connections.get(peer, 0) + 1
+        return True
+
+    def peer_of(self, request: TableHandler) -> str | None:
+        given = request.headers.get_all("CF-Connecting-IP") or []
+        key = peer_key(given[0]) if len(given) == 1 else None
+        return None if key is None else f"internet {key}"
+
+    def enter(self, peer: str) -> bool:
+        with self.guard:
+            if self.active.get(peer, 0) >= CONNECTIONS_PER_ADDRESS:
+                return False
+            self.active[peer] = self.active.get(peer, 0) + 1
+            first = peer not in self.visitors and len(self.visitors) < 256
+            if first:
+                self.visitors.add(peer)
+        if first:
+            self.app.network_changed()
+        return True
+
+    def leave(self, peer: str) -> None:
+        with self.guard:
+            left = self.active.get(peer, 1) - 1
+            if left > 0:
+                self.active[peer] = left
+            else:
+                self.active.pop(peer, None)
+
+    def refused(self, peer: str, method: str, target: str) -> None:
+        """SLAI looks at what does not exist here or makes no sense, afterwards and beside the game."""
+        self.app.sentinel.refused(peer, method, target)
+
+    def shut_out(self, peer: str, cookies: str) -> bool:
+        """SLAI's verdict on this address, unless this browser belongs to somebody the host has admitted (families and mobile networks share addresses)."""
+        return self.app.sentinel.barred(peer) and not self.app.admitted(session_key(cookies))
+
+
 @dataclass(frozen=True)
 class NetworkSettings:
     """The network part of the ``multiplayer`` section of ``config.yaml``."""
@@ -216,13 +331,15 @@ class NetworkSettings:
     tls_key: str = ""
     allow_public: bool = False
     max_connections: int = 96
+    tunnel_program: str = ""
+    tunnel_sha256: str = ""
 
 
 class Network:
     """Opens the table server when the host starts a room and closes it after the last one."""
 
     def __init__(self, app: "ChronosApp", client_dir: Path, tools_web_dir: Path, asset_dirs: tuple[Path, ...], settings: NetworkSettings | None = None, *,
-                 addresses: Callable[[], list[dict[str, Any]]] | None = None) -> None:
+                 addresses: Callable[[], list[dict[str, Any]]] | None = None, folder: Path | None = None) -> None:
         self.app, self.client_dir, self.tools_web_dir, self.asset_dirs = app, client_dir, tools_web_dir, asset_dirs
         self.settings = settings or NetworkSettings()
         self.addresses = addresses or (lambda: lan_addresses(public=self.settings.allow_public and bool(self.settings.tls_certificate)))
@@ -231,6 +348,12 @@ class Network:
         self.closing: threading.Timer | None = None
         self.local_name: str | None = None
         self.answers: bool | None = None
+        self.folder = folder or Path(".")
+        self.relay: RelayServer | None = None
+        self.tunnel: Tunnel | None = None
+        self.relay_problem: str | None = None
+        self.relay_answers: bool | None = None
+        self.command: list[str] | None = None                        # a seam for tests: what is run in place of cloudflared
 
     def open(self, address: str | None = None, port: int | None = None, *, keep: bool = False) -> None:
         with self.lock:
@@ -305,11 +428,87 @@ class Network:
                     self.local_name = local
         self.app.hub.network_changed()
 
+    # -------------------------------------------------------------------------------------------------------------- from afar
+    def open_internet(self) -> None:
+        """Start the tunnel. Returns at once: the address arrives some seconds later (``view``)."""
+        with self.lock:
+            if self.server is None:
+                raise Conflict("Open a room first.")
+            if self.tunnel is not None and self.tunnel.state != "failed":
+                return
+            self.close_internet()
+            relay = None
+            try:
+                command = self.command or [str(find_program(self.settings.tunnel_program, self.folder, tuple(self.settings.tunnel_sha256.split())))]
+                options = ServerOptions(token=secrets.token_urlsafe(32), client_dir=self.client_dir, host="127.0.0.1", port=0, tools_web_dir=self.tools_web_dir, asset_dirs=self.asset_dirs, max_body_bytes=MAX_BODY)
+                relay = RelayServer(self.app.hub, options, max_connections=self.settings.max_connections)
+                threading.Thread(target=relay.serve_forever, kwargs={"poll_interval": 0.1}, name="chronos-relay", daemon=True).start()
+                self.relay = relay
+                self.tunnel = Tunnel(command, self.folder / "tunnel", relay.port, self._tunnel_changed)
+            except (TunnelProblem, OSError) as exc:
+                self.close_internet()
+                self.relay_problem = str(exc) if isinstance(exc, TunnelProblem) else "This computer could not open the connection."
+                raise StartupError("There is no way in from the internet.", hint=self.relay_problem) from exc
+
+    def _tunnel_changed(self, tunnel: Tunnel) -> None:
+        with self.lock:
+            if tunnel is self.tunnel and self.relay is not None:
+                if tunnel.state == "open" and tunnel.hostname:
+                    self.relay.set_name(tunnel.hostname)
+                    threading.Thread(target=self._look_from_outside, args=(tunnel,), name="chronos-relay-check", daemon=True).start()
+                else:
+                    self.relay.allowed_hosts = set()
+        self.app.hub.network_changed()
+
+    def _look_from_outside(self, tunnel: Tunnel) -> None:
+        """Does the public address lead back here? The name is new, so the first tries may come before the internet knows it."""
+        answers = False
+        for wait in (3, 3, 5, 5, 10, 15):
+            time.sleep(wait)
+            if tunnel is not self.tunnel or tunnel.state != "open":
+                return
+            try:
+                conn = http.client.HTTPSConnection(tunnel.hostname or "", 443, timeout=8, context=ssl.create_default_context())
+                try:
+                    conn.request("GET", "/api/table/hello")
+                    answers = conn.getresponse().status == 200
+                finally:
+                    conn.close()
+            except (OSError, http.client.HTTPException):
+                continue
+            if answers:
+                break
+        with self.lock:
+            if tunnel is not self.tunnel:
+                return
+            self.relay_answers = answers
+        self.app.hub.network_changed()
+
+    def close_internet(self) -> None:
+        with self.lock:
+            relay, self.relay, tunnel, self.tunnel = self.relay, None, self.tunnel, None
+            self.relay_problem, self.relay_answers = None, None
+            if relay is not None:
+                relay.allowed_hosts = set()                          # from here on nobody is answered, whatever still arrives while the program ends
+        if tunnel is not None:
+            tunnel.close()
+        if relay is not None:
+            relay.shutdown()
+            relay.server_close()
+
+    def internet(self) -> dict[str, Any]:
+        with self.lock:
+            tunnel = self.tunnel
+            if tunnel is None:
+                return {"state": "off", "url": None, "reason": self.relay_problem}
+            return {"state": tunnel.state, "url": f"https://{tunnel.hostname}/" if tunnel.state == "open" else None, "reason": tunnel.reason, "answers": self.relay_answers,
+                    "visitors": len(self.relay.visitors) if self.relay is not None else 0}
+
     def view(self) -> dict[str, Any]:
         """What the host is shown about the network. ``url`` is ``None`` while nothing is hosted."""
         with self.lock:
             server, found = self.server, self.addresses()
-            base: dict[str, Any] = {"addresses": found, "open": server is not None, "url": None}
+            base: dict[str, Any] = {"addresses": found, "open": server is not None, "url": None, "internet": self.internet()}
             if server is None:
                 return base
             host = self.settings.hostname if server.tls is not None and self.settings.hostname else server.options.host
@@ -333,6 +532,7 @@ class Network:
             self.close()
 
     def close(self) -> None:
+        self.close_internet()
         with self.lock:
             server, self.server = self.server, None
             if self.closing is not None:
@@ -347,19 +547,26 @@ class Network:
 table = Router()
 
 
-def _key(req: Request) -> str | None:
+def session_key(cookies: str) -> str | None:
     jar = http.cookies.SimpleCookie()
     try:
-        jar.load(req.headers.get("cookie", ""))
+        jar.load(cookies)
     except http.cookies.CookieError:
         return None
     morsel = jar.get(COOKIE)
     return morsel.value if morsel is not None else None
 
 
-def _cookie(hub: Hub, value: str, seconds: int) -> str:
-    server = hub.network.server if hub.network is not None else None
-    secure = "; Secure" if server is not None and server.tls is not None else ""
+def _key(req: Request) -> str | None:
+    return session_key(req.headers.get("cookie", ""))
+
+
+def _remote(req: Request) -> bool:
+    return req.headers["x-chronos-remote"] == "1"
+
+
+def _cookie(req: Request, value: str, seconds: int) -> str:
+    secure = "; Secure" if req.headers["x-chronos-secure"] == "1" else ""
     return f"{COOKIE}={value}; Path=/; HttpOnly; SameSite=Strict; Max-Age={seconds}{secure}"
 
 
@@ -372,14 +579,14 @@ def hello(hub: Hub, req: Request) -> Any:
         joined = True
     except NotJoined:
         pass
-    return {"contract": CONTRACT, "app": {"name": "Chronos", "version": __version__}, "joined": joined, "boot": hub.app.public_boot() if joined else None}
+    return {"contract": CONTRACT, "app": {"name": "Chronos", "version": __version__}, "joined": joined, "remote": _remote(req), "boot": hub.app.public_boot() if joined else None}
 
 
 @table.route("POST", "/api/table/join")
 def join(hub: Hub, req: Request) -> Response:
-    person, key = hub.join(req.headers["x-chronos-peer"], req.json(), _key(req))
+    person, key = hub.join(req.headers["x-chronos-peer"], req.json(), _key(req), remote=_remote(req))
     response = ok({"status": person.status, "name": person.name, "boot": hub.app.public_boot()})
-    response.cookies.append(_cookie(hub, key, hub.limits.session_hours * 3600))
+    response.cookies.append(_cookie(req, key, hub.limits.session_hours * 3600))
     return response
 
 
@@ -437,7 +644,7 @@ def advice(hub: Hub, req: Request) -> Any:
 def leave(hub: Hub, req: Request) -> Response:
     hub.leave(_key(req))
     response = ok({"left": True})
-    response.cookies.append(_cookie(hub, "", 0))
+    response.cookies.append(_cookie(req, "", 0))
     return response
 
 

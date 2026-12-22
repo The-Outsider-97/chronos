@@ -46,7 +46,7 @@ FIELDS = {"port": Field(DEFAULT_PORT, 1024, 65535), "max_request_bytes": Field(1
 SLAI_FIELDS = {"samples": Field(28, 4, 200), "per_style": Field(5, 1, 20), "lookahead_turns": Field(2, 1, 2), "style_bonus": Field(0.07, 0.0, 1.0, float), "override_margin": Field(0.12, 0.0, 2.0, float),
                "learning_min_episodes": Field(4, 1, 100), "learning_max_episodes": Field(8, 1, 400), "governor": Field(True, kind=bool)}
 MULTIPLAYER_FIELDS = {"port": Field(8790, 1024, 65535), "hostname": Field("", kind=str), "tls_certificate": Field("", kind=str), "tls_key": Field("", kind=str),
-                      "allow_public": Field(False, kind=bool), "max_connections": Field(96, 8, 512), "rooms_max": Field(4, 1, 16), "pin_minutes": Field(30, 1, 1440),
+                      "allow_public": Field(False, kind=bool), "max_connections": Field(96, 8, 512), "tunnel_program": Field("", kind=str), "tunnel_sha256": Field("", kind=str), "rooms_max": Field(4, 1, 16), "pin_minutes": Field(30, 1, 1440),
                       "join_attempts": Field(8, 3, 60), "room_attempts": Field(40, 5, 1000), "session_hours": Field(12, 1, 72), "idle_hours": Field(12, 1, 168),
                       "ai_timeout_s": Field(20, 2, 120)}
 
@@ -491,16 +491,20 @@ class ChronosApp:
 
 
 def build_server(settings: Settings, token: str, *, root: Path | None, client_dir: Path | None = None, host: str = "127.0.0.1", port_fallback: bool = False,
-                 bridge: SlaiBridge | None = None, start_agents: bool = True, addresses: Any = None) -> tuple[LocalServer, ChronosApp]:
-    """The server and the application. ``bridge`` and ``addresses`` (this computer's network addresses) are seams for tests; the application itself always uses the real ones."""
+                 bridge: SlaiBridge | None = None, start_agents: bool = True, addresses: Any = None, guard: bool | None = None) -> tuple[LocalServer, ChronosApp]:
+    """The server and the application. ``bridge`` and ``addresses`` (this computer's network addresses) are seams for tests; the application itself always uses the real ones.
+    ``guard``: whether SLAI watches hosted matches (as long as agents are started, unless said otherwise)."""
     from .lan import Network, NetworkSettings
     from .routes import router
+    from .sentinel import Sentinel
 
     app = ChronosApp(settings, root, bridge=bridge, start_agents=start_agents)
     options = ServerOptions(token=token, client_dir=client_dir or HERE / "dist", host=host, port=settings.port, tools_web_dir=slai.applications_dir() / "tools" / "web",
                             asset_dirs=(HERE / "assets", slai.shared_assets_dir()), max_body_bytes=settings.max_request_bytes)
     app.hub.network = Network(app, options.client_dir, slai.applications_dir() / "tools" / "web", options.asset_dirs,
-                              NetworkSettings(**{k: v for k, v in settings.multiplayer.items() if k in NetworkSettings.__dataclass_fields__}), addresses=addresses)
+                              NetworkSettings(**{k: v for k, v in settings.multiplayer.items() if k in NetworkSettings.__dataclass_fields__}), addresses=addresses, folder=settings.data_dir)
+    app.hub.sentinel = Sentinel(enabled=root is not None and (start_agents if guard is None else guard))
+    app.hub.sentinel.changed = app.hub.network_changed
     try:
         server = listen(lambda port: LocalServer(app, Identity(SLUG, TITLE), router, replace(options, port=settings.port if port is None else port)), settings.port, fallback=port_fallback)
     except OSError:

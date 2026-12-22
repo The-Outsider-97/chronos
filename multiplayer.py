@@ -36,6 +36,7 @@ from . import qr
 from . import rules as R
 from .match import CHOICE, DEPLOYMENT, PLANNING, Match, describe_turn, hosted_mode
 from .npc import LEVELS
+from .sentinel import Sentinel
 
 if TYPE_CHECKING:                                                    # pragma: no cover
     from .app import ChronosApp
@@ -73,6 +74,12 @@ class TooManyAttempts(AppError):
 
 class PinRefused(Forbidden):
     code = "pin_invalid"
+
+
+class InviteRefused(Forbidden):
+    """Somebody from afar without the key that is part of the host's link."""
+
+    code = "invite_invalid"
 
 
 class PinExpired(Forbidden):
@@ -231,10 +238,12 @@ class Participant:
     commands: "OrderedDict[str, tuple[str, dict[str, Any]]]" = field(default_factory=OrderedDict)
     advice: tuple[int, dict[str, Any]] | None = None                 # the advice given for a turn (asked once, then repeated)
     asking: bool = False
+    remote: bool = False                                             # came in from the internet
+    warning: list[str] | None = None                                 # what SLAI found strange about the name (shown to the host)
 
     def saved(self) -> dict[str, Any]:
         return {"id": self.id, "name": self.name, "role": self.role, "key": self.key, "joined": self.joined, "expires": self.expires, "status": self.status, "seat": self.seat,
-                "ready": self.ready}
+                "ready": self.ready, "remote": self.remote}
 
 
 @dataclass
@@ -253,6 +262,7 @@ class Room:
         self.id, self.config, self.created = room_id, config, now
         self.stage = LOBBY
         self.pin, self.pin_expires = "", 0.0
+        self.invite = ""                                             # part of the link for people from afar, renewed with the PIN
         self.admission_closed = False                                # too many wrong PINs: the host must make a new one
         self.people: "OrderedDict[str, Participant]" = OrderedDict()
         self.match: Match | None = None
@@ -318,6 +328,7 @@ class Hub:
         self.app, self.limits, self.clock, self.tick_s = app, limits or Limits(), clock, tick_s
         self.cond = threading.Condition(threading.RLock())
         self.rooms: "OrderedDict[str, Room]" = OrderedDict()
+        self.sentinel = Sentinel(enabled=False)                      # SLAI's watch over the door; ``build_server`` puts the real one here
         self.network = network                                       # the listener (``lan.Network``): opened with the first room, closed with the last
         self.failures: dict[str, deque[float]] = {}
         self.all_failures: deque[float] = deque(maxlen=1000)
@@ -346,6 +357,7 @@ class Hub:
             raise BadRequest("'address' is one of this computer's network addresses.")
         if self.network is not None:
             self.network.open(address, port, keep=bool(self.rooms))
+        self.sentinel.start()
 
     def _start_ticker(self) -> None:
         if self._ticker is None or not self._ticker.is_alive():
@@ -409,7 +421,7 @@ class Hub:
         taken: set[int] = set()
         for raw in doc["people"]:
             p = Participant(id=str(raw["id"]), name=clean_name(raw["name"]), role=raw["role"], key=str(raw["key"]), joined=float(raw["joined"]), expires=float(raw["expires"]),
-                            status=raw["status"], seat=raw["seat"], ready=raw["ready"] is True)
+                            status=raw["status"], seat=raw["seat"], ready=raw["ready"] is True, remote=raw.get("remote") is True)
             if p.role not in ("player", "spectator") or p.status not in ("waiting", "admitted") or p.seat not in (None, 0, 1) or not re.fullmatch(r"[0-9a-f]{64}", p.key):
                 raise ValueError("a participant is damaged")
             if p.seat is not None:
@@ -475,6 +487,7 @@ class Hub:
             self.cond.notify_all()
         if self._ticker is not None:
             self._ticker.join(timeout=2)
+        self.sentinel.close()
         if self.network is not None:
             self.network.close()
         self.thinker.shutdown(wait=False, cancel_futures=True)
@@ -516,6 +529,7 @@ class Hub:
     def _new_pin(self, room: Room) -> None:
         room.pin = make_pin(r.pin for r in self.rooms.values())
         room.pin_expires = self.clock() + self.limits.pin_minutes * 60
+        room.invite = secrets.token_urlsafe(16)
         room.admission_closed = False
 
     def new_pin(self, room_id: str) -> None:
@@ -537,8 +551,11 @@ class Hub:
             raise TooManyAttempts(f"Too many wrong PINs. Try again in {wait} seconds.", details={"retryAfter": wait})
         return mine
 
-    def join(self, address: str, body: dict[str, Any], key: str | None = None) -> tuple[Participant, str]:
-        """Ask to enter a room with its PIN. Returns the participant and the session key to give to that browser. The host still has to admit them."""
+    def join(self, address: str, body: dict[str, Any], key: str | None = None, *, remote: bool = False) -> tuple[Participant, str]:
+        """Ask to enter a room with its PIN. Returns the participant and the session key to give to that browser. The host still has to admit them.
+
+        From the internet the PIN alone is not enough: the 128-bit key in the host's link is needed too, and without it a PIN is not even looked at. So nobody can try
+        PINs from afar, or use up everybody's attempts to keep the players out."""
         with self.cond:
             now = self.clock()
             if key is not None:
@@ -549,8 +566,16 @@ class Hub:
             pin = normalize_pin(body.get("pin"))
             name = clean_name(body.get("name"))
             role = _one_of(body, "role", "player", ("player", "spectator"))
+            open_to = list(self.rooms.values())
+            if remote:
+                invite = body.get("invite")
+                given = invite.encode("utf-8", "replace") if isinstance(invite, str) and len(invite) <= 64 else b""
+                open_to = [r for r in open_to if secrets.compare_digest(r.invite.encode(), given)]
+                if not open_to:
+                    mine.append(now)
+                    raise InviteRefused("That link is not valid any more.", hint="Ask the host for the current link and open all of it.")
             room = None
-            for candidate in self.rooms.values():
+            for candidate in open_to:
                 if secrets.compare_digest(candidate.pin, pin):
                     room = candidate
             if room is None:
@@ -576,11 +601,39 @@ class Hub:
             if any(p.name.casefold() == name.casefold() for p in room.people.values() if p.status in ("waiting", "admitted")):
                 raise Conflict("Somebody in the room already uses that name.", hint="Choose another commander name.")
             secret = secrets.token_urlsafe(32)
-            p = Participant(id=uuid.uuid4().hex[:10], name=name, role=role, key=key_hash(secret), joined=now, expires=now + self.limits.session_hours * 3600, seen=now, connected=True)
+            p = Participant(id=uuid.uuid4().hex[:10], name=name, role=role, key=key_hash(secret), joined=now, expires=now + self.limits.session_hours * 3600, seen=now, connected=True, remote=remote)
             room.people[p.id] = p
             room.note("request", now, host_only=True, who=p.id, name=name, role=role)
             self._changed(room)
+            self.sentinel.name(name, lambda verdict: self._warn(room, p, verdict["why"]))
             return p, secret
+
+    def _warn(self, room: Room, p: Participant, why: list[str]) -> None:
+        with self.cond:
+            if room.people.get(p.id) is p and self.rooms.get(room.id) is room:
+                p.warning = why
+                room.note("name_warning", self.clock(), host_only=True, who=p.id, name=p.name)
+                self.cond.notify_all()
+
+    def admitted(self, key: str | None) -> bool:
+        """Whether this session belongs to somebody the host has let in."""
+        with self.cond:
+            found = self._find(key) if key and len(key) <= 200 else None
+            return found is not None and found[1].status == "admitted" and self.clock() < found[1].expires
+
+    def internet(self, room_id: str, on: Any) -> None:
+        """Open or close the way in from the internet (for every open room of this host)."""
+        if type(on) is not bool:
+            raise BadRequest("'open' is true or false.")
+        with self.cond:
+            self.get(room_id)
+        if self.network is None:
+            raise Conflict("The network is not available.")
+        if on:
+            self.network.open_internet()
+        else:
+            self.network.close_internet()
+        self.network_changed()
 
     def _find(self, key: str) -> tuple[Room, Participant] | None:
         digest = key_hash(key)
@@ -1272,11 +1325,16 @@ class Hub:
 
     def _admin(self, room: Room) -> dict[str, Any]:
         network = self.network.view() if self.network is not None else None
+        far = network["internet"] if network else None
+        if far and far["url"]:
+            far["url"] += f"#i={room.invite}"                       # behind the '#': browsers do not send it to the relay, and it is in no server's log
+            far["qr"] = qr.matrix(far["url"])
         return {"id": room.id, "admissionClosed": room.admission_closed, "unsaved": room.unsaved, "network": network,
                 "qr": qr.matrix(network["url"]) if network and network["url"] else None,
                 "absent": sorted(room.absent) if room.live else [],
-                "thinking": sorted(room.jobs),
-                "people": [{"id": p.id, "name": p.name, "role": p.role, "status": p.status, "seat": p.seat, "ready": p.ready, "connected": p.connected, "joined": round(p.joined * 1000)}
+                "thinking": sorted(room.jobs), "sentinel": self.sentinel.view(),
+                "people": [{"id": p.id, "name": p.name, "role": p.role, "status": p.status, "seat": p.seat, "ready": p.ready, "connected": p.connected, "joined": round(p.joined * 1000),
+                            "remote": p.remote, "warning": p.warning}
                            for p in room.people.values() if p.status != "rejected"]}
 
     def overview(self) -> dict[str, Any]:

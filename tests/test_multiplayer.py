@@ -692,7 +692,7 @@ class HostControls(Table):
         out = self.hub.host_sync(room.id)
         self.assertEqual([s["committed"] for s in out["room"]["seats"]], [True, False])
         self.assertNotIn("flank", json.dumps(out))
-        self.assertEqual({k for p in out["admin"]["people"] for k in p}, {"id", "name", "role", "status", "seat", "ready", "connected", "joined"})
+        self.assertEqual({k for p in out["admin"]["people"] for k in p}, {"id", "name", "role", "status", "seat", "ready", "connected", "joined", "remote", "warning"})
 
 
 class Sync(Table):

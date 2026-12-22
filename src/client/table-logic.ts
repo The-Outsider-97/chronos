@@ -5,6 +5,8 @@ import type { FormationCatalog, PlanMove, RoomConfig, RoomView, SeatConfig, Seat
 
 export const CONTRACT = "chronos.table.v1";
 export const PIN_LENGTH = 4;
+/** The invitation key in a link's fragment, or "" when there is none. */
+export const inviteIn = (hash: string): string => /^#i=([A-Za-z0-9_-]{16,64})$/.exec(hash)?.[1] ?? "";
 /** What somebody types as a PIN: upper case, letters and digits only, four characters. */
 export const pinInput = (raw: string): string => raw.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, PIN_LENGTH);
 
@@ -78,6 +80,7 @@ export function tell(e: TableEvent, seats: readonly SeatView[] | undefined, you:
     case "disconnected": return own ? null : said(`${who} lost the connection.`, side !== null);
     case "rematch": return said(e.swap ? "Rematch, with the sides swapped." : "Rematch.", true);
     case "recovered": return said("The room was restored after an interruption.");
+    case "name_warning": return said(`SLAI finds the name ${e.name} strange. Ask who it is before you give a seat.`, true);
     case "admission_closed": return said(`${e.attempts} wrong PINs were entered. Nobody can join until you make a new PIN.`, true);
     case "storage": return said("The match could not be saved to disk. Play goes on; Chronos keeps trying.", true);
     case "storage_ok": return said("Saving works again.");

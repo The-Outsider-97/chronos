@@ -1,6 +1,6 @@
 # Multiplayer
 
-One computer runs Chronos and hosts. Everybody else plays in the browser of their own phone, tablet or computer on the same network: no installation, no account, no internet.
+One computer runs Chronos and hosts. Everybody else plays in the browser of their own phone, tablet or computer on the same network: no installation, no account, no internet. Players who are somewhere else can join too when the host opens a way in from the internet.
 
 ## Hosting
 
@@ -23,9 +23,21 @@ Your screen is now the shared battlefield, with Player 1 on the left and Player 
 
 If Chronos or the computer stops in the middle of a match, start it again: it offers to continue. Seats, confirmed deployments and locked-in plans are kept, and the players' pages reconnect by themselves if the computer still has the same address.
 
+## Players from afar
+
+In the lobby press **Let players join from afar**. Chronos starts Cloudflare's program `cloudflared`, which opens an encrypted way from the internet to this room (a [quick tunnel](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/)): no account, no cost, no change to your router. After some seconds the lobby shows a link and a QR code. Send the link to your players and tell them the PIN separately. They open the link, enter PIN and name, and you give them a seat as usual; people from afar are marked. **Close it** ends it at once; so does closing the room.
+
+**Getting `cloudflared`.** Chronos never downloads it. Get it from [Cloudflare](https://developers.cloudflare.com/tunnel/downloads/) and either install it, so that it is on the PATH, or put the file as `tools/cloudflared.exe` into the Chronos data folder. A file there runs only if its SHA-256 is listed in `tunnel_sha256` in `configs/config.yaml`; the release 2026.12.2 for Windows (64 bit) is listed already.
+
+What to know:
+
+* Cloudflare passes the traffic on. It is encrypted on both parts of the way, but Cloudflare itself could technically read it. It describes quick tunnels as meant for testing and gives no guarantee that they stay up.
+* The link is new each time. After Chronos restarts, or a new PIN, send the new link. Players who had a seat ask to join again, and you give them the seat back; plans already locked in are kept.
+* Your own certificate and domain (see *Encryption* below) avoid the relay, but need an open port in your router.
+
 ## Joining
 
-Scan the QR code, or type the address, then enter the PIN (upper or lower case) and a name. After the host gives you a seat you see your colour, the settings and **I am ready**.
+Scan the QR code, or type the address (from afar: open the complete link the host sent), then enter the PIN (upper or lower case) and a name. After the host gives you a seat you see your colour, the settings and **I am ready**.
 
 Your own army is always at the bottom of your board. Tap a piece and then a tile, or drag it. *Deployment*: pick an army and a formation or arrange your own; you can save arrangements on your device. *Planning*: order your moves, reorder or remove them under the board, insert a delay if the host allows it, then **Lock in plan**. A locked plan cannot be changed. The first turn is blind: you see only your own pieces. From the second turn you see the board and everything that was played, never what the other player is planning now.
 
@@ -54,6 +66,21 @@ Every browser is treated as hostile; the server decides everything.
 * **Commands** carry an id (a repeat runs once), and the match and turn they are for (anything else is refused). A commitment is saved before it is acknowledged.
 * **Requests** need the right `Host`, a matching `Origin` and a marker header, are small, and are limited per device.
 
+**From the internet** there is more:
+
+* A third listener, bound to 127.0.0.1, takes only what the tunnel brings, and answers only for the tunnel's current name. It has the same short list of routes. Visitors are counted by the address Cloudflare reports (IPv6: by /64 network).
+* The link carries a random 128-bit key behind the `#`, where browsers keep it to themselves. Without it a PIN is not even looked at, so nobody can try PINs from afar or use up the attempts of your players. A new PIN makes a new key.
+* The session cookie is `Secure`. `cloudflared` runs with an empty configuration of its own and, on Windows, is ended together with Chronos even if Chronos crashes.
+
+**SLAI's extra layer** (`sentinel.py`) uses two modules of SLAI's safety system: *Cyber Safety* (attack signatures and SLAI's HTTP risk model) and *Adaptive Security* (binary and oversized data).
+
+* They judge requests from the internet that the server has already refused. Risk adds up per device and halves every five minutes; at 1.5, about three clear attack attempts, the device is shut out for 15 minutes. One verdict of *block* is enough. A player you have admitted is never shut out, even at the same internet connection.
+* They judge the names people choose. A name that matches at least two attack patterns is marked for you; one is not enough, because SLAI's rules also match "O'Brien" or "Union".
+* It can only make things stricter, and never sees plans, deployments or choices. The lobby shows what it did. If SLAI cannot be loaded or fails, the lobby says so and all fixed protections still work.
+* A verdict takes SLAI a third of a second or more, so it works beside the game: one thread, a queue of 64 and rests in between. What does not fit is counted and shown.
+
+It recognises known kinds of attack. It is not a proof of safety, and it does not replace keeping the link among the people you invite.
+
 **What it does not protect against.** Without a certificate the local connection is **not encrypted**: somebody who can record traffic on the same network could read plans and copy a session cookie. Play on a network you trust. The person at the hosting computer controls the program and its files, so secrecy from the *host* is a matter of what the screen shows, not a cryptographic guarantee.
 
 **Encryption.** Set `tls_certificate` and `tls_key` (PEM files) and `hostname` under `multiplayer:` in `configs/config.yaml`; players then connect with `https`. Devices outside private networks are refused unless `allow_public: true` is set, which has no effect without a certificate.
@@ -65,6 +92,8 @@ Every browser is treated as hostile; the server decides everything.
 | `rules.py`, `match.py` | Unchanged authority: validation and resolution. `Match.table_view` is what a player, spectator or host may see; `Match.observation` is what a computer seat may know |
 | `multiplayer.py` | Rooms, PINs, people and seats, stages and their allowed transitions, timers, commands, recovery |
 | `lan.py` | The network listener, its routes and limits, and the choice of address |
+| `tunnel.py` | Finds, checks, starts and ends `cloudflared` |
+| `sentinel.py` | SLAI's watch over names and refused requests |
 | `routes.py` (`/api/rooms…`) | The host's administration, on 127.0.0.1 only |
 | `store.py` | The `rooms` table beside the existing games; a damaged room is moved aside and reported |
 | `qr.py` | The QR code, without extra packages |
@@ -94,4 +123,10 @@ Run on 2026-12-21, Windows 11, Python 3.12, Chromium 156.
 | While everybody waits | 0.13 % of one core, 5 requests per minute and device | the same |
 | Server memory (without SLAI) | 53 MB | 54 MB |
 
-**Not shown:** play between two physical devices on a real Wi-Fi network (the devices above were separate browsers on the hosting computer), and Safari or Firefox.
+Players from afar and SLAI's layer, 2026-12-22, same computer:
+
+* `tests/test_internet.py` (28): the listener's boundary, the link's key, limits per visitor, starting, failing and ending the program, the consequences of SLAI's verdicts, and one test with the real SLAI modules. Another program stands in for `cloudflared`.
+* `tests/e2e_internet.mjs`: an emulated phone "from afar" over `https` against a browser on the local network, with the real SLAI modules watching: the link and its QR code, secret turns, an attacker at the player's own internet connection, a lost connection, and closing the way in. The test plays Cloudflare's part itself.
+* SLAI's layer on this computer: ready 3 seconds after the first room opens, about 190 MB more memory, and one third of one processor core while a flood of refused requests is being judged. Without refused requests it does nothing.
+
+**Not shown:** a match through Cloudflare's real service; play between two physical devices on a real Wi-Fi network (the devices above were separate browsers on the hosting computer), and Safari or Firefox.

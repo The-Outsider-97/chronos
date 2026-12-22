@@ -9,7 +9,7 @@ import { steady, type Parts } from "./shell.js";
 import { configCard, countdown, newsCard, noticeCards, seatRows, tableDialogs, tableHeader } from "./table-panels.js";
 import { secondsText, seatName } from "./table-logic.js";
 import { HostTable } from "./table.js";
-import type { Bootstrap, NetworkAddress, NetworkView, Overview, Person, RoomConfig, SeatConfig, Side, SyncAnswer } from "./types.js";
+import type { Bootstrap, InternetView, NetworkAddress, NetworkView, Overview, Person, RoomConfig, SeatConfig, SentinelView, Side, SyncAnswer } from "./types.js";
 
 const TIMES = [0, 30, 60, 90, 120, 180, 300, 600];
 const GRACES = [15, 30, 60, 120, 300];
@@ -97,7 +97,7 @@ export async function multiplayerDialog(app: App, hosted: (table: HostTable, fir
   dialog = openDialog<boolean>({
     title: "Host a multiplayer match", eyebrow: "Multiplayer", size: "wide", focus: () => form.el.querySelector("select"),
     body: h("div", { class: "host-dialog" },
-      h("p", { class: "small", text: "Players join in the browser of their own phone, tablet or computer on the same network. They need no installation and no account. This screen becomes the shared battlefield." }),
+      h("p", { class: "small", text: "Players join in the browser of their own phone, tablet or computer: on the same network, or from afar when you allow it in the lobby. They need no installation and no account. This screen becomes the shared battlefield." }),
       saved.length ? h("fieldset", {}, h("legend", { text: "Rooms" }), list) : null, form.el,
       h("fieldset", {}, h("legend", { text: "Network" }), addresses.length ? labelled("Address other devices use", address, { hint: "Chronos listens on this address only while a room is open." })
         : h("p", { class: "gate-note error", text: "This computer has no network connection other devices could use. Connect to Wi-Fi or a cable network and open this dialog again." }),
@@ -118,7 +118,7 @@ function settingsDialog(table: HostTable): void {
 /** The lobby as a dialog over the shared board; it follows the room and closes when the match starts. */
 export function lobbyDialog(table: HostTable): void {
   const body = h("div", { class: "host-dialog" });
-  const draw = steady(body, () => { if (table.stage !== "lobby" || !table.room) { dialog.close(); return; } redraw(body, [h("div", { class: "lobby" }, inviteCard(table), h("div", { class: "lobby-side" }, peopleCard(table), startCard(table)))]); });
+  const draw = steady(body, () => { if (table.stage !== "lobby" || !table.room) { dialog.close(); return; } redraw(body, [h("div", { class: "lobby" }, h("div", { class: "lobby-side" }, inviteCard(table), farCard(table)), h("div", { class: "lobby-side" }, peopleCard(table), startCard(table)))]); });
   const dialog = openDialog<boolean>({ title: "Match lobby", eyebrow: "Multiplayer", size: "wide", body, noCancel: true });
   const off = table.subscribe(draw);
   void dialog.result.then(off);
@@ -151,6 +151,44 @@ function networkLines(net: NetworkView | null | undefined): HTMLElement {
     ].map((t) => h("li", { text: t })))));
 }
 
+const copyButton = (label: string, text: string, done: string): HTMLButtonElement =>
+  button(label, () => { void copyText(text).then((ok) => toast(ok ? done : "Copying is not possible here.", { kind: ok ? "ok" : "error" })); }, "small");
+
+function askInternet(table: HostTable): void {
+  openDialog<boolean>({ title: "Let players join from afar?", eyebrow: "Multiplayer", body: h("div", { class: "host-dialog" },
+    h("p", { text: "Chronos starts Cloudflare's program cloudflared, which opens an encrypted way from the internet to this room. You get a link to send to your players. They still need the PIN, and you still decide who gets a seat." }),
+    h("ul", { class: "plain small" }, ["Only the players' page can be reached, not your saved games, settings or files.", "Cloudflare passes the traffic on and could technically read it. It gives no guarantee that the connection stays up.",
+      "The link changes each time. It stops working when you close this way in, make a new PIN or close the room."].map((t) => h("li", { text: t })))),
+    actions: [{ label: "Open it", kind: "primary", run: () => { void table.internet(true); return true; } }] });
+}
+
+/** The way in for players who are not on this network. */
+function farCard(table: HostTable): HTMLElement {
+  const far: InternetView = table.admin?.network?.internet ?? { state: "off", url: null, reason: null };
+  const close = button("Close it", () => { void table.internet(false); }, "small danger", { disabled: table.busy, title: "The link stops working. Players from afar lose the connection." });
+  const says = (kind: string, text: string): HTMLElement => h("p", { class: "small" }, h("span", { class: `state${kind}`, text }));
+  return h("section", { class: "card flat invite far" }, h("h3", { class: "cap-title", text: "Players from afar" }),
+    far.state === "open" && far.url ? h("div", {},
+      h("div", { class: "invite-row" }, far.qr ? qrPicture(far.qr, "QR code of the link for players from afar") : null, h("div", {}, h("span", { class: "muted small", text: "Send this link, and the PIN separately" }), h("p", { class: "address small" }, h("b", { text: far.url })), h("div", { class: "actions" }, copyButton("Copy link", far.url, "Link copied."), close))),
+      far.answers === true ? says(" good", "✓ The link works from the internet.") : far.answers === false ? says(" bad", "The link did not answer yet. It can take a few minutes; if it stays, close it and open it again.") : says("", "Checking the link ..."),
+      says(far.visitors ? " good" : "", far.visitors ? `✓ ${far.visitors} device${far.visitors === 1 ? " has" : "s have"} used it.` : "Nobody has used it yet."), h("p", { class: "small muted", text: "Encrypted on the way to Cloudflare and from there to this computer." }))
+      : far.state === "starting" ? h("div", {}, says("", "Opening the way in ... This takes some seconds."), h("div", { class: "actions" }, close))
+      : h("div", {}, h("p", { class: "small muted", text: "Closed: only devices on this network can join." }), far.reason ? h("p", { class: "gate-note error small", attrs: { role: "alert" }, text: far.reason }) : null,
+        h("div", { class: "actions" }, button(far.state === "failed" ? "Try again" : "Let players join from afar", () => askInternet(table), "small", { disabled: table.busy }))));
+}
+
+/** What SLAI's watch says, in one line. */
+export function sentinelText(s: SentinelView | undefined): [string, string] {
+  if (!s || s.state === "off" || s.state === "idle") return ["", `SLAI does not watch this room${s?.reason ? `: ${s.reason}` : "."} The fixed protections work.`];
+  if (s.state === "loading") return ["", "SLAI protection is starting ..."];
+  if (s.state === "unavailable") return [" bad", `SLAI protection is not available (${s.reason ?? "unknown reason"}). The fixed protections still work.`];
+  return [" good", `✓ SLAI is watching: ${s.checked} checked, ${s.flagged} strange name${s.flagged === 1 ? "" : "s"}, ${s.shutOut} device${s.shutOut === 1 ? "" : "s"} shut out${s.dropped ? `, ${s.dropped} not looked at (too many at once)` : ""}.`];
+}
+function sentinelLine(table: HostTable): HTMLElement {
+  const [kind, text] = sentinelText(table.admin?.sentinel);
+  return h("p", { class: "small sentinel", attrs: { title: "SLAI judges the names people choose and, from the internet, requests that were refused. It can only make things stricter; it never sees plans." } }, h("span", { class: `state${kind}`, text }));
+}
+
 function inviteCard(table: HostTable): HTMLElement {
   const room = table.room, net = table.admin?.network, url = net?.url ?? null, qr = table.admin?.qr;
   const closed = table.admin?.admissionClosed === true;
@@ -160,8 +198,8 @@ function inviteCard(table: HostTable): HTMLElement {
       h("div", {}, h("span", { class: "muted small", text: "1. Scan the code or open" }), h("p", { class: "address" }, h("b", { text: url ?? "no address" })), net?.localUrl ? h("p", { class: "small muted", text: `or ${net.localUrl}` }) : null,
         h("span", { class: "muted small", text: "2. Enter the PIN" }), h("p", { class: `pin${closed || left() <= 0 ? " off" : ""}`, attrs: { "aria-label": `PIN ${(room?.pin ?? "").split("").join(" ")}` }, text: room?.pin ?? "" }),
         h("p", { class: "small" }, closed ? h("span", { class: "state bad", text: "Too many wrong PINs. Make a new PIN to let people join again." }) : left() <= 0 ? h("span", { class: "state bad", text: "The PIN has expired." }) : countdown(() => left(), "PIN valid for ")),
-        h("div", { class: "actions" }, button("New PIN", () => void table.newPin(), "small", { disabled: table.busy, title: "The old PIN stops working. Players who are already in stay in." }),
-          url ? button("Copy address", () => { void copyText(url).then((ok) => toast(ok ? "Address copied." : "Copying is not possible here.", { kind: ok ? "ok" : "error" })); }, "small") : null))),
+        h("div", { class: "actions" }, button("New PIN", () => void table.newPin(), "small", { disabled: table.busy, title: "The old PIN, and the link for players from afar, stop working. Players who are already in stay in." }),
+          url ? copyButton("Copy address", url, "Address copied.") : null))),
     networkLines(net));
 }
 
@@ -185,14 +223,15 @@ function personRow(table: HostTable, p: Person): HTMLElement {
   }
   if (p.status === "admitted") buttons.push(button("Remove", () => { void confirmDialog({ title: `Remove ${p.name}?`, message: live && p.seat !== null ? "The seat becomes empty and the match pauses." : "They can ask to join again with the PIN.", confirmLabel: "Remove", danger: true }).then((yes) => { if (yes) act("remove")(); }); }, "small danger", { disabled: table.busy }));
   return h("li", { class: p.status === "waiting" ? "asking" : "" }, h("div", { class: "grow" }, p.seat === null ? h("b", { text: p.name }) : playerTag(table, p.seat, `P${p.seat + 1} ${p.name}`), " ",
-    h("span", { class: `state small${!p.connected ? " bad" : p.ready && lobby ? " good" : ""}`, text: p.status === "waiting" ? `asks to ${p.role === "spectator" ? "watch" : "play"}` : !p.connected ? "away" : p.seat === null ? "watching" : lobby ? (p.ready ? "✓ ready" : "not ready yet") : "connected" })), h("div", { class: "actions" }, buttons));
+    h("span", { class: `state small${!p.connected ? " bad" : p.ready && lobby ? " good" : ""}`, text: p.status === "waiting" ? `asks to ${p.role === "spectator" ? "watch" : "play"}` : !p.connected ? "away" : p.seat === null ? "watching" : lobby ? (p.ready ? "✓ ready" : "not ready yet") : "connected" }), p.remote ? h("span", { class: "small muted", text: " · from afar" }) : null,
+    p.warning ? h("p", { class: "gate-note error small", text: `SLAI finds this name strange (${p.warning.join(", ")}). Ask who it is.` }) : null), h("div", { class: "actions" }, buttons));
 }
 
 function peopleCard(table: HostTable): HTMLElement {
   const people = table.admin?.people ?? [];
   const order = (p: Person): number => p.status === "waiting" ? 0 : p.seat !== null ? 1 + p.seat : 3;
   return h("section", { class: "card flat" }, h("h3", { class: "cap-title", text: "People" }), seatRows(table),
-    people.length ? h("ul", { class: "people", attrs: { "aria-live": "polite" } }, people.slice().sort((a, b) => order(a) - order(b)).map((p) => personRow(table, p))) : h("p", { class: "small muted", text: "Nobody has joined yet. People appear here as soon as they enter the PIN; you decide who gets a seat." }));
+    people.length ? h("ul", { class: "people", attrs: { "aria-live": "polite" } }, people.slice().sort((a, b) => order(a) - order(b)).map((p) => personRow(table, p))) : h("p", { class: "small muted", text: "Nobody has joined yet. People appear here as soon as they enter the PIN; you decide who gets a seat." }), sentinelLine(table));
 }
 
 /** What keeps the match from starting, in words. */
@@ -239,7 +278,7 @@ export function hostParts(table: HostTable): Parts {
     kind: "hosting", labels: { left: "Match status and log", right: "Host controls" },
     header: (root) => tableHeader(table, root, [table.stage === "lobby" ? h("button", { class: "btn small primary", type: "button", text: "Lobby", on: { click: () => lobbyDialog(table) } }) : h("span", { class: "small muted", text: `PIN ${table.room?.pin ?? ""}` }), panelButton(table)]),
     left: (root) => finishColumn(table, root, [...noticeCards(table), h("section", { class: "card flat" }, h("h3", { class: "cap-title", text: "Players" }), seatRows(table)), ...(table.match ? statusCards(table) : []), newsCard(table)]),
-    right: (root) => { const kept = root.scrollTop; redraw(root, [runCard(table), peopleCard(table), inviteCard(table), configCard(table), h("section", { class: "card flat settings" }, h("h3", { class: "cap-title", text: "This screen" }), displaySettings(table))]); root.scrollTop = kept; },
+    right: (root) => { const kept = root.scrollTop; redraw(root, [runCard(table), peopleCard(table), inviteCard(table), farCard(table), configCard(table), h("section", { class: "card flat settings" }, h("h3", { class: "cap-title", text: "This screen" }), displaySettings(table))]); root.scrollTop = kept; },
     cover: () => {
       const note = (title: string, text: string): HTMLElement => h("div", { class: "card cover-card" }, h("h2", { text: title }), h("p", { text }), seatRows(table));
       return table.stage === "lobby" ? h("div", { class: "card cover-card" }, h("h2", { text: "Waiting for players" }), h("p", { class: "pin", text: table.room?.pin ?? "" }), h("p", { class: "address" }, h("b", { text: table.admin?.network?.url ?? "" })), seatRows(table), button("Open the lobby", () => lobbyDialog(table), "primary"))

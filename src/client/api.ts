@@ -46,6 +46,7 @@ export const rooms = {
   recover: (id: string, address?: string) => client.post<SyncAnswer>(`/rooms/${id}/recover`, address ? { address } : {}),
   configure: (id: string, config: Partial<RoomConfig>) => client.put<unknown>(`/rooms/${id}/config`, config),
   newPin: (id: string) => client.post<unknown>(`/rooms/${id}/pin`),
+  internet: (id: string, open: boolean) => client.post<unknown>(`/rooms/${id}/internet`, { open }),
   person: (id: string, person: string, body: { action: string; seat?: Side }) => client.post<unknown>(`/rooms/${id}/people/${person}`, body),
   act: (id: string, body: { action: string; seat?: Side; swap?: boolean }) => client.post<unknown>(`/rooms/${id}/action`, body),
   end: (id: string) => client.del<unknown>(`/rooms/${id}`),
@@ -54,7 +55,7 @@ export const rooms = {
 /** What a player's device can do (only the table server on the network has these). */
 export const seat = {
   hello: () => client.get<Hello>("/table/hello"),
-  join: (body: { pin: string; name: string; role: string }) => client.post<{ status: string; name: string; boot: PublicBoot }>("/table/join", body),
+  join: (body: { pin: string; name: string; role: string; invite?: string }) => client.post<{ status: string; name: string; boot: PublicBoot }>("/table/join", body),
   formations: () => client.get<FormationCatalog>("/table/formations"),
   command: (name: string, body: Record<string, unknown>) => client.post<{ accepted: string; cursor: number; duplicate: boolean }>(`/table/${name}`, body),
   played: (match: string, turns: number) => client.post<{ cursor: number }>("/table/played", { match, turns }),

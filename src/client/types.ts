@@ -158,14 +158,20 @@ export interface TableEvent {
   ready?: boolean; on?: boolean; why?: string; how?: string; swap?: boolean; number?: number; attempts?: number;
 }
 export interface You { id: string; name: string; role: "player" | "spectator"; status: "waiting" | "admitted" | "rejected"; seat: Side | null; ready: boolean }
-export interface Person { id: string; name: string; role: "player" | "spectator"; status: "waiting" | "admitted"; seat: Side | null; ready: boolean; connected: boolean; joined: number }
+export interface Person { id: string; name: string; role: "player" | "spectator"; status: "waiting" | "admitted"; seat: Side | null; ready: boolean; connected: boolean; joined: number;
+  /** Came in from the internet; and what SLAI found strange about the name (null: nothing). */
+  remote: boolean; warning: string[] | null }
+/** The way in for players from afar. ``answers``: whether the public address led back here (null while that is checked). */
+export interface InternetView { state: "off" | "starting" | "open" | "failed"; url: string | null; reason: string | null; qr?: string[]; answers?: boolean | null; visitors?: number }
+/** SLAI's watch over the door. ``outside``: devices shut out right now. */
+export interface SentinelView { state: "off" | "idle" | "loading" | "ready" | "unavailable"; reason: string | null; checked: number; flagged: number; shutOut: number; outside: number; dropped: number }
 export interface NetworkAddress { address: string; interface: string; kind: "wired" | "wireless" | "virtual"; default: boolean; linkLocal: boolean }
 export interface NetworkView {
   addresses: NetworkAddress[]; open: boolean; url: string | null; address?: string; port?: number; encrypted?: boolean; localUrl?: string | null;
   /** Whether the address answered this computer's own check (null while it runs), and how many other devices have reached it. */
-  answers?: boolean | null; visitors?: number; stillThere?: boolean;
+  answers?: boolean | null; visitors?: number; stillThere?: boolean; internet: InternetView;
 }
-export interface Admin { id: string; admissionClosed: boolean; unsaved: string | null; network: NetworkView | null; qr: string[] | null; absent: Side[]; thinking: Side[]; people: Person[] }
+export interface Admin { id: string; admissionClosed: boolean; unsaved: string | null; network: NetworkView | null; qr: string[] | null; absent: Side[]; thinking: Side[]; people: Person[]; sentinel: SentinelView }
 /** One answer of the table: everything this recipient may know, consistent as of ``cursor``. */
 export interface SyncAnswer {
   schema: string; serverTime: number; cursor: number; unchanged?: boolean; closed?: boolean; you?: You | null; resync?: boolean; room?: RoomView;
@@ -178,4 +184,4 @@ export interface Overview {
 }
 /** What a player's device needs to draw the game (``public_boot``): no settings, folders or saved games of the host. */
 export type PublicBoot = Pick<Bootstrap, "npcLevels" | "sizes" | "styles" | "boards" | "rules" | "models"> & { app: { name: string; version: string } };
-export interface Hello { contract: string; app: { name: string; version: string }; joined: boolean; boot: PublicBoot | null }
+export interface Hello { contract: string; app: { name: string; version: string }; joined: boolean; remote: boolean; boot: PublicBoot | null }

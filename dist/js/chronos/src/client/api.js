@@ -39,6 +39,7 @@ export const rooms = {
     recover: (id, address) => client.post(`/rooms/${id}/recover`, address ? { address } : {}),
     configure: (id, config) => client.put(`/rooms/${id}/config`, config),
     newPin: (id) => client.post(`/rooms/${id}/pin`),
+    internet: (id, open) => client.post(`/rooms/${id}/internet`, { open }),
     person: (id, person, body) => client.post(`/rooms/${id}/people/${person}`, body),
     act: (id, body) => client.post(`/rooms/${id}/action`, body),
     end: (id) => client.del(`/rooms/${id}`),

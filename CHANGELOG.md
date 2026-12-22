@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.5.0 — Players from afar, and SLAI's watch over the door
+
+Rules, saved games, the database and learned models are unchanged. Details, limits and evidence: [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md).
+
+- **Players from afar.** The host can open an encrypted way in from the internet through Cloudflare's `cloudflared` (no account, no router change; Chronos never downloads it and checks a file placed in its data folder). Joining from there needs the host's complete link, the PIN and the host's approval.
+- **A separate listener** on 127.0.0.1 for what the tunnel brings, with limits per visitor and no administrative routes.
+- **SLAI protection.** SLAI's Cyber Safety and Adaptive Security modules judge refused requests and chosen names; attackers are shut out for a while and strange names are marked for the host. It only adds strictness, never sees plans, and says so when it is not available.
+
 ## 3.4.0 — Multiplayer on the local network, player colours, and the turned host board
 
 The rules (v5), saved games and learned models are unchanged; the database gains a `rooms` table. Details, limits and evidence: [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md).

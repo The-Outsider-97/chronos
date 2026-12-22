@@ -20,6 +20,8 @@ multiplayer:                   # used only while somebody hosts a match (Multipl
   tls_key: ""
   allow_public: false          # true lets devices outside private networks connect; it has no effect without a TLS certificate
   max_connections: 96
+  tunnel_program: ""           # Cloudflare's cloudflared for players from afar; empty: tools/cloudflared in the Chronos data folder, else the one on the PATH
+  tunnel_sha256: "6957105acaf646bd45a85f651057bde93738a7124dc41d6324f8abfe530a7264"  # what that file must be (version 2026.12.2, Windows, 64 bit); several: separated by spaces
   rooms_max: 4
   pin_minutes: 30              # how long a PIN admits people
   join_attempts: 8             # wrong PINs one device may enter per minute

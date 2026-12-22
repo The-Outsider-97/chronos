@@ -8,7 +8,7 @@ See [strategic expansion: implementation and measured evidence](docs/STRATEGIC_E
 * **NPC v. SLAI**: watch SLAI take on a Rookie, Regular or Veteran, a turn at a time or to the end.
 * **Player v. NPC**: you against a scripted opponent.
 * **SLAI v. SLAI**: two independent SLAI seats, including headless self-play.
-* **Multiplayer**: people play each other in the browsers of their own phones, tablets and computers on your network, while your screen is the shared battlefield. See [Multiplayer](#multiplayer).
+* **Multiplayer**: people play each other in the browsers of their own phones, tablets and computers on your network, while your screen is the shared battlefield, or from afar over an encrypted link. See [Multiplayer](#multiplayer).
 
 It runs on your computer (127.0.0.1; a separate server answers other devices only while you host a match): a Python backend on the shared SLAI server (`applications/tools`), a strict-TypeScript client on the shared UI kit, and the
 SLAI player built on SLAI's own services (the external learner, the governed knowledge repository, and the Planning, Collaborative, Evaluation, Observability and Prediction agents). When a game ends, **Play again** starts the same setup at once (or with the seats swapped).
@@ -32,6 +32,8 @@ The web client is built with `npm install` then `npm run build` in this folder (
 ## Multiplayer
 
 Press **Multiplayer**, choose the settings and open the lobby. Players on the same network scan the QR code or open the address shown, enter the four-character PIN and a name, and you give them a seat. They need no installation, account or internet. Each player deploys and plans in secret on their own device; your screen shows Player 1 on the left and Player 2 on the right and never more than both sides have revealed.
+
+**Players from afar** can join when you press *Let players join from afar* in the lobby. This uses Cloudflare's free program `cloudflared`, which you install once; no account and no change to your router. SLAI's safety modules watch the door as an extra layer: they mark strange names and shut out devices that attack the server.
 
 The local connection is not encrypted unless you configure a certificate, so host on a network you trust. [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md) explains hosting, joining, what to do when a device cannot connect, security and its limits, and how it was tested.
 
@@ -109,7 +111,7 @@ durable training. Self-play uses two SLAI seats in the headless runner; the inte
 | `opponent.py`, `search.py` | The opponent model; the matrix-game search. |
 | `brain.py`, `bridge.py`, `learner.py`, `knowledge.py` | The SLAI player and its connections to SLAI. |
 | `app.py`, `routes.py`, `store.py`, `preferences.py`, `startup.py` | Server, API, storage (a saved game or opponent model that cannot be restored is moved aside, never deleted), settings, `--check`. |
-| `multiplayer.py`, `lan.py`, `qr.py` | Hosted matches: rooms and their stages; the separate network server; the QR code. |
+| `multiplayer.py`, `lan.py`, `tunnel.py`, `sentinel.py`, `qr.py` | Hosted matches: rooms and their stages; the separate network servers; the way in from the internet; SLAI's watch over the door; the QR code. |
 | `seeds.py`, `stats.py`, `training.py`, `benchmarks.py`, `calibrate_classifier.py` | Per-decision random streams, matched-pair statistics, headless training and frozen evaluation, the archived search benchmark, the classifier calibration. |
 | `models3d.py`, `model3d.py`, `assets/models/` | The board and pieces as `.sgeo` (generator, loader/flattener, the files). |
 | `data/tactics.json` | The governed tactics library. |
@@ -121,7 +123,7 @@ durable training. Self-play uses two SLAI seats in the headless runner; the inte
 ```powershell
 python -m unittest discover -s applications/chronos/tests -t .      # from the SLAI folder
 npm run typecheck ; npm test                                          # in applications/chronos
-node tests/e2e_client.mjs ; node tests/e2e_multiplayer.mjs            # in applications/chronos after npm run build; needs Playwright (npm install --no-save playwright@1.65.2)
+node tests/e2e_client.mjs ; node tests/e2e_multiplayer.mjs ; node tests/e2e_internet.mjs   # in applications/chronos after npm run build; needs Playwright (npm install --no-save playwright@1.65.2)
 python -m applications.chronos.tests.measure_multiplayer             # from the SLAI folder: latency, traffic, memory and processor time of a hosted match
 ```
 

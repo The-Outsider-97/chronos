@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { banner, clock, configLines, keepFormation, pinInput, retryDelay, seatName, tell, usableFormations, validKept } from "../src/client/table-logic.js";
+import { inviteIn, banner, clock, configLines, keepFormation, pinInput, retryDelay, seatName, tell, usableFormations, validKept } from "../src/client/table-logic.js";
 import type { RoomConfig, RoomView, SeatView, TableEvent } from "../src/client/types.js";
 
 const config: RoomConfig = { rules: { size: 9, movesPerTurn: 5, tacticalDelays: false, cavalry: false, winPoints: 5, maxTurns: 40 }, seats: [{ kind: "player" }, { kind: "npc", level: "rookie" }],
@@ -47,6 +47,13 @@ describe("what a table says", () => {
     assert.equal(banner(room({ paused: { reason: "host" } as never }), you, true, null, 3, false).phase, "PAUSED");
     assert.equal(banner(room(), you, false, null, 3, false).phase, "CONNECTION LOST");
     assert.equal(banner(room(), null, true, null, 3, false).turn, "BOTH SIDES DECIDING");
+  });
+});
+
+describe("the link for players from afar", () => {
+  it("carries a key behind the # sign", () => {
+    assert.equal(inviteIn("#i=AbC_-0123456789012345x"), "AbC_-0123456789012345x");
+    for (const bad of ["", "#", "#i=", "#i=short", "#i=AbC_-0123456789012345x&more", "#i=<script>alert(1)</script>", "?i=AbC_-0123456789012345x"]) assert.equal(inviteIn(bad), "");
   });
 });
 

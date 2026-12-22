@@ -410,6 +410,7 @@ export class HostTable extends Table {
     storePrefs(patch) { return api.savePrefs(patch); }
     configure(config) { return rooms.configure(this.id, config); }
     newPin() { return this.run(() => rooms.newPin(this.id)); }
+    internet(open) { return this.run(() => rooms.internet(this.id, open)); }
     person(who, action, side) { return this.run(() => rooms.person(this.id, who, side === undefined ? { action } : { action, seat: side })); }
     act(action, more = {}) { return this.run(() => rooms.act(this.id, { action, ...more })); }
     end(why) { this.room = null; this.admin = null; super.changed(); super.end(why); } // open dialogs about the room close

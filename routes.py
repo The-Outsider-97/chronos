@@ -237,6 +237,12 @@ def new_pin(app: ChronosApp, req: Request) -> Any:
     return {"accepted": True}
 
 
+@router.route("POST", "/api/rooms/{room}/internet")
+def room_internet(app: ChronosApp, req: Request) -> Any:
+    app.hub.internet(req.params["room"], req.json().get("open"))
+    return {"accepted": True}
+
+
 @router.route("POST", "/api/rooms/{room}/people/{person}")
 def manage_person(app: ChronosApp, req: Request) -> Any:
     app.hub.manage(req.params["room"], req.params["person"], req.json())
