@@ -3,7 +3,7 @@
 import { h } from "../../../tools/web/src/dom.js";
 import { openDialog } from "../../../tools/web/src/ui.js";
 import { choiceDialog, outcomeTitle, resultRows } from "./dialogs.js";
-import { deploymentCards, displaySettings, finishColumn, headerRow, panelButton, planCards, playerTag, redraw, statusCards } from "./panels.js";
+import { deploymentCards, displaySettings, finishColumn, headerRow, panelButton, planCards, planDock, playerTag, redraw, statusCards } from "./panels.js";
 import { PAUSE_TEXT, banner, clock, configLines, seatKindText, seatName } from "./table-logic.js";
 /** Elements that show a time left are updated on their own every second, without redrawing the page. */
 export function countdown(until, before = "") {
@@ -78,6 +78,7 @@ export function playerParts(table) {
         left: (root) => playerColumn(table, root),
         right: (root) => { const kept = root.scrollTop; redraw(root, [configCard(table), h("section", { class: "card flat settings" }, h("h3", { class: "cap-title", text: "This device" }), displaySettings(table)), leaveCard(table)]); root.scrollTop = kept; },
         cover: () => playerCover(table),
+        dock: () => table.viewer !== null && table.match && table.stage !== "deployment" && table.stage !== "complete" && table.match.phase !== "over" ? planDock(table) : null,
     };
 }
 function youCard(table) {

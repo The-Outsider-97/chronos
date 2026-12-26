@@ -185,6 +185,14 @@ def classify_plan(state: State, side: int, plan: Sequence[Move]) -> str:
     return "probe" if best_fit < PROBE_FIT else best_style
 
 
+@lru_cache(maxsize=16)
+def seen_from(size: int, side: int) -> tuple[int, ...]:
+    """Every tile's number as ``side`` counts them, starting at its own home rank (the board turned by half for the second side). Equally good moves are told apart
+    by it: by the plain tile number, Player 1 preferred the move forward and Player 2 the move back."""
+    last = size * size - 1
+    return tuple(t if side == 0 else last - t for t in range(last + 1))
+
+
 def build_plan(ctx: Ctx, style: str, rng: random.Random, *, noise: float | None = None, moves: int | None = None) -> list[Move]:
     """A concrete plan for ``ctx.side`` in ``style``: the best-scoring distinct moves, no two to one tile, in slot order (moves that free a tile first,
     the Strategos last unless it is the point)."""
@@ -192,15 +200,16 @@ def build_plan(ctx: Ctx, style: str, rng: random.Random, *, noise: float | None 
     low, high = R.required_moves(state, ctx.side)
     want = max(low, min(high, moves if moves is not None else STYLE_MOVES[style]))
     jitter = NOISE[style] if noise is None else noise
+    ahead = seen_from(state.rules.size, ctx.side)
     best: list[tuple[float, int, int]] = []
     options: dict[int, list[tuple[float, int]]] = {}
     for p in ctx.alive:
         opts = [(score_move(ctx, style, p, d) + rng.gauss(0.0, jitter), d) for d in ctx.dests[p]]
-        opts.sort(reverse=True)
+        opts.sort(key=lambda o: (o[0], ahead[o[1]]), reverse=True)
         if opts:
             options[p] = opts
             best.append((opts[0][0], p, opts[0][1]))
-    best.sort(reverse=True)
+    best.sort(key=lambda b: (b[0], b[1], ahead[b[2]]), reverse=True)
     chosen: list[tuple[float, int, int]] = []
     taken: set[int] = set()
     used: set[int] = set()
@@ -236,6 +245,36 @@ def build_plan(ctx: Ctx, style: str, rng: random.Random, *, noise: float | None 
     threatened = ctx.own_strategos >= 0 and ctx.foe_attack[ctx.own_strategos] > 0
     chosen.sort(key=lambda t: (0 if threatened and state.kinds[t[1]] == STRATEGOS else 1,
                                0 if state.pos[t[1]] in wanted else 1, 1 if state.kinds[t[1]] == STRATEGOS else 0, -t[0]))
+    return [(p, d) for _, p, d in chosen]
+
+
+def compose_plan(ctx: Ctx, roles: Sequence[tuple[str, int]], rng: random.Random, *, noise: float = 0.0) -> list[Move]:
+    """A plan in which the pieces have different jobs: ``roles`` names a style and how many moves are made in it, in order of importance. Each move is the best one left for
+    its style. The order of the slots follows ``build_plan``: an exposed Strategos first, then moves that free a tile, the most valuable first. Always legal."""
+    state = ctx.state
+    low, high = R.required_moves(state, ctx.side)
+    ahead = seen_from(state.rules.size, ctx.side)
+    chosen: list[tuple[float, int, int]] = []
+    used: set[int] = set()
+    taken: set[int] = set()
+
+    def best(style: str, strict: bool = True) -> tuple[float, int, int] | None:
+        options = [(score_move(ctx, style, p, d) + rng.gauss(0.0, noise), p, ahead[d], d) for p in ctx.alive if p not in used for d in ctx.dests[p] if not strict or d not in taken]
+        if not options:
+            return None
+        score, p, _, d = max(options)
+        return score, p, d
+
+    wanted = [style for style, count in roles for _ in range(count)]
+    for k in range(high):
+        pick = best(wanted[k] if k < len(wanted) else roles[0][0]) or (best(roles[0][0], strict=False) if len(chosen) < low else None)
+        if pick is None:
+            break
+        chosen.append(pick)
+        used.add(pick[1])
+        taken.add(pick[2])
+    threatened = ctx.own_strategos >= 0 and ctx.foe_attack[ctx.own_strategos] > 0
+    chosen.sort(key=lambda t: (0 if threatened and state.kinds[t[1]] == STRATEGOS else 1, 0 if state.pos[t[1]] in taken else 1, 1 if state.kinds[t[1]] == STRATEGOS else 0, -t[0]))
     return [(p, d) for _, p, d in chosen]
 
 
@@ -302,10 +341,27 @@ def next_turn_points(state: State, side: int) -> float:
     return state.core_points()[side] + sum(gain[:rules.moves_per_turn])
 
 
-def evaluate(state: State, side: int, outcome: R.Outcome | None = None) -> float:
-    """How good the position is for ``side`` in [-1, 1]; a finished game is exactly +1, -1 or 0."""
+EVAL_FEATURES = ("core", "near", "material", "centre", "adv", "safety", "race")      # what ``eval_features`` measures, in order; a learned set of weights names them
+HAND_WEIGHTS = (0.34, 0.10, 0.22, 0.07, 0.08, 0.18, 0.14)
+
+
+def evaluate(state: State, side: int, outcome: R.Outcome | None = None, weights: Sequence[float] | None = None) -> float:
+    """How good the position is for ``side`` in [-1, 1]; a finished game is exactly +1, -1 or 0.
+
+    Without ``weights`` the hand-set evaluation answers. With them (``evaluation.load``: fitted to the results of played games) the value is
+    ``tanh(half the weighted sum)``, i.e. an estimate of the expected result; it is rounded so that every computer gets the same number."""
     if outcome is not None and outcome.kind in ("win", "draw"):
         return 0.0 if outcome.winner is None else (1.0 if outcome.winner == side else -1.0)
+    f = eval_features(state, side)
+    w = HAND_WEIGHTS if weights is None else weights
+    v = w[0] * f[0] + w[1] * f[1] + w[2] * f[2] + w[3] * f[3] + w[4] * f[4] + w[5] * f[5] + w[6] * f[6]
+    if weights is None:
+        return max(-0.95, min(0.95, v))
+    return math.floor(math.tanh(0.5 * v) * 1e9 + 0.5) / 1e9
+
+
+def eval_features(state: State, side: int) -> tuple[float, ...]:
+    """The seven public facts about a position the evaluation weighs (``EVAL_FEATURES``), each from the point of view of ``side``."""
     rules = state.rules
     foe = 1 - side
     p = state.core_points()
@@ -329,8 +385,7 @@ def evaluate(state: State, side: int, outcome: R.Outcome | None = None) -> float
     if not state.strategoi_gone:
         safety = (min(exposure(state, foe), 3) - min(exposure(state, side), 3)) / 3.0
     race = (min(win, next_turn_points(state, side)) - min(win, next_turn_points(state, foe))) / win
-    v = 0.34 * core + 0.10 * near + 0.22 * material + 0.07 * centre + 0.08 * adv + 0.18 * safety + 0.14 * race
-    return max(-0.95, min(0.95, v))
+    return core, near, material, centre, adv, safety, race
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------------- situation

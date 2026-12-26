@@ -4,10 +4,11 @@ Chronos is a simultaneous-move game: a plan cannot be "the best reply" to a plan
 Rows are *candidate plans* (built in every style of play, plus variations of the best ones); columns are *opponent plans sampled from what has been learned about
 this opponent* (``opponent.OpponentModel``). Every cell is the real rules engine resolving the turn (``rules.resolve_turn``), valued by ``heur.evaluate``.
 
-Two summaries of a row are mixed by how much the opponent is understood:
+Two summaries of a row can be mixed (``balance`` is the share of the second):
 * the **expected value** against the model (exploiting what is known), and
 * the **security level** of an approximate equilibrium mix (fictitious play against the worst column), which reduces exploitability against the tested columns.
-With few observations the equilibrium part dominates (play safe and unpredictably); as the model proves itself the expected-value part takes over.
+Measured, the equilibrium mix alone (``balance`` 1, the default) is the stronger player on every board: the opponent model still decides which plans the columns are.
+Without a ``balance`` the share follows the model's confidence, as it did up to version 3.5.
 """
 from __future__ import annotations
 
@@ -16,10 +17,10 @@ import random
 import time
 from itertools import permutations, product
 from dataclasses import dataclass, field
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 from . import rules as R
-from .heur import Ctx, STYLES, STYLE_MOVES, build_plan, evaluate, random_plan, score_move
+from .heur import Ctx, STYLES, STYLE_MOVES, build_plan, classify_plan, evaluate, random_plan, score_move, seen_from
 from .opponent import OpponentModel
 from .rules import Move, State
 
@@ -41,7 +42,13 @@ class Candidate:
     win: float = 0.0                                            # share of columns in which this plan wins the game outright
     lose: float = 0.0
     score: float = 0.0                                          # what the final choice ranks by
+    campaign: str = ""                                          # the campaign (``campaign``) this plan carries out, else empty
     note: str = ""                                              # why this candidate carries a style it was not built in (an emergency tactic), else empty
+
+COUNTER = "made against the forecast"
+COUNTER_STARTS = 2                  # plans that are sharpened against the forecast
+COUNTER_COLUMNS = 8                 # the likeliest opponent plans they are sharpened against
+REPLY_LIKELIHOOD = 0.05             # how likely the found reply counts in the forecast: it is a warning, not an expectation
 
 
 @dataclass
@@ -61,10 +68,12 @@ class SearchResult:
     allowed: tuple[str, ...] = ()                               # the styles the caller supplied: every candidate's style is one of them
     stratified_columns: int = 0                                 # opponent columns built as one deterministic plan per style (coverage); the rest are sampled from the model
     lookahead_turns: int = 1
+    columns: list[list[Move]] = field(default_factory=list)     # the opponent plans, in the order of every candidate's ``row``
+    likelihood: list[float] = field(default_factory=list)       # how likely the forecast makes each of them
 
 
 def simulate(state: State, side: int, plan: Sequence[Move], foe_plan: Sequence[Move], *, evaluation_cache: dict[tuple[Any, ...], float] | None = None,
-             lookahead_turns: int = 1) -> tuple[float, bool, int]:
+             lookahead_turns: int = 1, weights: Sequence[float] | None = None) -> tuple[float, bool, int]:
     """Resolve one turn of ``plan`` against ``foe_plan`` on a copy of ``state``. Returns (value for ``side``, own Strategos lost, +1 won / -1 lost / 0 undecided)."""
     st = state.copy()
     plans: list[Sequence[Move]] = [(), ()]
@@ -86,14 +95,15 @@ def simulate(state: State, side: int, plan: Sequence[Move], foe_plan: Sequence[M
     key = (st.rules.fingerprint(), side, *st.key(), st.turn, st.strategoi_gone, st.sudden_death, lookahead_turns)
     value = evaluation_cache.get(key) if evaluation_cache is not None else None
     if value is None:
-        value = evaluate(st, side)
+        value = evaluate(st, side, weights=weights)
         if lookahead_turns > 1:
             # Bounded deterministic simultaneous continuation. This is a heuristic horizon extension,
             # not MCTS or a best-response guarantee. Both sides see only the same revealed position.
             st.turn += 1
             continuations = [build_plan(Ctx(st, s), "core_hold" if st.core_points()[s] else "core_rush", random.Random(0), noise=0.0,
                                         moves=st.rules.moves_per_turn) for s in (0, 1)]
-            future, _, _ = simulate(st, side, continuations[side], continuations[1-side], evaluation_cache=evaluation_cache, lookahead_turns=lookahead_turns-1)
+            future, _, _ = simulate(st, side, continuations[side], continuations[1-side], evaluation_cache=evaluation_cache, lookahead_turns=lookahead_turns-1,
+                                    weights=weights)
             value = 0.5 * value + 0.5 * future
         if evaluation_cache is not None and len(evaluation_cache) < 4096:
             evaluation_cache[key] = value
@@ -165,18 +175,19 @@ def with_cavalry(ctx: Ctx, plan: list[Move], style: str) -> list[Move]:
     state = ctx.state
     planned = {p for p, _ in plan}
     targets = {d for _, d in plan}
-    best: tuple[float, int, int] | None = None
+    ahead = seen_from(ctx.size, ctx.side)
+    best: tuple[float, int, int, int] | None = None
     for p in ctx.alive:
         if state.kinds[p] != R.CAVALRY or p in planned:
             continue
         for d in ctx.dests[p]:
             if d not in targets:
-                value = score_move(ctx, style, p, d)
-                if best is None or value > best[0]:
-                    best = (value, p, d)
+                option = (score_move(ctx, style, p, d), -p, ahead[d], d)
+                if best is None or option > best:
+                    best = option
     if best is None:
         return []
-    _, piece, dst = best
+    piece, dst = -best[1], best[3]
     _, high = R.required_moves(state, ctx.side)
     if len(plan) < high:
         return [*plan, (piece, dst)]
@@ -220,7 +231,8 @@ def make_candidates(ctx: Ctx, styles: Sequence[str], per_style: int, rng: random
                     priority = (int(any(ctx.state.kinds[b] == R.STRATEGOS for b in blockers)) + int(target >= 0 and ctx.state.kinds[target] == R.STRATEGOS),
                                 R.modifier(ctx.rules, dst))
                     tactical.append((priority, piece, dst))
-        for _, piece, dst in sorted(tactical, reverse=True)[:8]:
+        ahead = seen_from(ctx.size, ctx.side)
+        for _, piece, dst in sorted(tactical, key=lambda t: (t[0], t[1], ahead[t[2]]), reverse=True)[:8]:
             plain = [(piece, dst)] + [mv for mv in filler if mv[0] != piece][:max(0, low-1)]
             add(plain, "hunt", tactic=True)
             for delayed in R.delay_variants(ctx.state, ctx.side, plain):
@@ -278,8 +290,40 @@ def reorder_variants(c: Candidate, rng: random.Random, n: int) -> list[Candidate
         plan = c.plan[:]
         rng.shuffle(plan)
         if plan and plan[-1] != R.DELAY and tuple(plan) != c.key:
-            out.append(Candidate(plan, c.style, tuple(plan), note=c.note))
+            out.append(Candidate(plan, c.style, tuple(plan), campaign=c.campaign, note=c.note))
     return out
+
+
+def improve(state: State, side: int, plan: list[Move], against: Sequence[tuple[Sequence[Move], float]], ctx: Ctx, rng: random.Random, tries: int, value: Callable[[Sequence[Move], Sequence[Move]], float],
+            deadline: float) -> tuple[list[Move], float]:
+    """Sharpen ``plan`` against particular opponent plans: ``tries`` small changes (another tile, another piece, another order), each kept when the rules show that it does better on
+    the weighted average of ``against``. Returns the plan and that average."""
+    worth = lambda q: sum(w * value(q, foe) for foe, w in against)                                            # noqa: E731
+    plan, best = list(plan), worth(plan)
+    for _ in range(tries):
+        if best >= 1.0 or time.perf_counter() > deadline:
+            break
+        new = plan[:]
+        slots = [i for i, m in enumerate(new) if not R.is_delay(m)]
+        kind, i = rng.random(), rng.choice(slots)
+        used = {m[0] for m in new}
+        if kind < 0.45:
+            options = ctx.dests[new[i][0]]
+            new[i] = (new[i][0], rng.choice(options)) if options else new[i]
+        elif kind < 0.75:
+            free = [p for p in ctx.alive if p not in used and ctx.dests[p]]
+            if free:
+                piece = rng.choice(free)
+                new[i] = (piece, rng.choice(ctx.dests[piece]))
+        elif len(new) > 1:
+            j = rng.choice(slots)
+            new.insert(j, new.pop(i))
+        if new == plan or R.is_delay(new[-1]):
+            continue
+        got = worth(new)
+        if got > best:
+            plan, best = new, got
+    return plan, best
 
 
 def small_plan_space(state: State, side: int, limit: int = 64) -> list[list[Move]] | None:
@@ -297,7 +341,15 @@ def small_plan_space(state: State, side: int, limit: int = 64) -> list[list[Move
 
 
 def run_search(state: State, side: int, model: OpponentModel, styles: Sequence[str], rng: random.Random, *, per_style: int = 4, samples: int = 20,
-               time_limit_s: float = 1.2, reorder_top: int = 3, lookahead_turns: int = 1, candidate_limit: int = 48) -> SearchResult:
+               time_limit_s: float = 1.2, reorder_top: int = 3, lookahead_turns: int = 1, candidate_limit: int = 48,
+               weights: Sequence[float] | None = None, expected: dict[str, float] | None = None, extra: Sequence[Candidate] = (),
+               counters: int = 0, replies: int = 0) -> SearchResult:
+    """``expected``: a forecast of the opponent's style that decides which plans are prepared for (default: the opponent model's own). ``extra``: more candidates, such as
+    the plans of a campaign; they are searched like the others and never crowd them out.
+
+    ``counters`` (needs ``expected``): so many small changes are tried to turn the best plans against the forecast into *counter-plans*, made for what the opponent is expected
+    to do and not merely picked for it. ``replies``: so many are tried on the opponent's side to find what punishes our best plan; the reply joins the columns, so that a
+    counter-plan which only works if the forecast is right is seen for what it is."""
     if type(lookahead_turns) is not int or lookahead_turns not in (1, 2):
         raise ValueError("lookahead_turns is 1 or 2")
     if type(candidate_limit) is not int or candidate_limit < 1:
@@ -314,9 +366,10 @@ def run_search(state: State, side: int, model: OpponentModel, styles: Sequence[s
     samples = max(1, samples)
     # A stratified part of the budget covers adversarial styles even when a model is overconfident.
     coverage = min(len(STYLES), max(1, samples // 3))
-    ranked = sorted(STYLES, key=lambda s: model.distribution()[s], reverse=True)
+    likely = expected or model.distribution()
+    ranked = sorted(STYLES, key=lambda s: likely[s], reverse=True)
     cols = [build_plan(foe_ctx, s, rng, noise=0.0, moves=state.rules.moves_per_turn) for s in ranked[:coverage]]
-    cols += [model.sample_plan(state, 1 - side, rng, foe_ctx) for _ in range(samples - coverage)]
+    cols += [model.sample_plan(state, 1 - side, rng, foe_ctx, likely) for _ in range(samples - coverage)]
     complete = small_plan_space(state, 1 - side)
     if complete is not None:
         cols = complete
@@ -333,6 +386,13 @@ def run_search(state: State, side: int, model: OpponentModel, styles: Sequence[s
     # Keep every deterministic style before expansion; larger slot budgets receive a bounded
     # proportional candidate allowance. This caps the matrix independently of the raw plan count.
     cands = make_candidates(ctx, styles, per_style, rng)[:min(candidate_limit, max(len(styles), 8 * state.rules.moves_per_turn))]
+    known_plans = {c.key for c in cands}
+    for c in extra:
+        if c.key in known_plans:                                                     # the search had the same idea: the plan then also belongs to the campaign
+            next(k for k in cands if k.key == c.key).campaign = c.campaign
+        else:
+            known_plans.add(c.key)
+            cands.append(c)
     sims, truncated = 0, False
     pair_cache: dict[tuple[tuple[Move, ...], tuple[Move, ...]], tuple[float, bool, int]] = {}
     evaluation_cache: dict[tuple[Any, ...], float] = {}
@@ -349,7 +409,7 @@ def run_search(state: State, side: int, model: OpponentModel, styles: Sequence[s
                 key = c.key, tuple(fp)
                 cached = pair_cache.get(key)
                 if cached is None:
-                    cached = simulate(state, side, c.plan, fp, evaluation_cache=evaluation_cache, lookahead_turns=lookahead_turns)
+                    cached = simulate(state, side, c.plan, fp, evaluation_cache=evaluation_cache, lookahead_turns=lookahead_turns, weights=weights)
                     if len(pair_cache) < 4096:
                         pair_cache[key] = cached
                     sims += 1
@@ -368,15 +428,58 @@ def run_search(state: State, side: int, model: OpponentModel, styles: Sequence[s
     evaluate_all(cands)
     done = [c for c in cands if c.row]
     done.sort(key=lambda c: c.mean, reverse=True)
-    extra: list[Candidate] = []
+    variants: list[Candidate] = []
     known = {c.key for c in done}
     for c in done[:reorder_top]:
         for v in reorder_variants(c, rng, 2):
             if v.key not in known:
                 known.add(v.key)
-                extra.append(v)
-    evaluate_all(extra)
-    done = [c for c in done + extra if c.row]
+                variants.append(v)
+    evaluate_all(variants)
+    done = [c for c in done + variants if c.row]
+    likelihood: list[float] = []
+    if expected is not None and done:
+        def worth(plan: Sequence[Move], foe: Sequence[Move], seat: int = side) -> float:
+            nonlocal sims
+            sims += 1
+            ours, theirs = (plan, foe) if seat == side else (foe, plan)
+            v = simulate(state, side, ours, theirs, evaluation_cache=evaluation_cache, lookahead_turns=lookahead_turns, weights=weights)[0]
+            return v if seat == side else -v
+
+        styles_of = [classify_plan(state, 1 - side, c) for c in cols]
+        likelihood = [expected.get(s, 0.0) / styles_of.count(s) for s in styles_of]
+        total = sum(likelihood)
+        likelihood = [w / total for w in likelihood] if total > 0.0 else [1.0 / len(cols)] * len(cols)
+        hopes = sorted(done, key=lambda c: -sum(w * v for w, v in zip(likelihood, c.row)))[:COUNTER_STARTS]
+        likeliest = sorted(range(len(cols)), key=lambda j: -likelihood[j])[:COUNTER_COLUMNS]
+        against = [(cols[j], likelihood[j]) for j in likeliest]
+        scale = sum(w for _, w in against)
+        against = [(c, w / scale) for c, w in against]
+        made = []
+        for c in hopes if counters else ():
+            plan, _ = improve(state, side, c.plan, against, ctx, rng, counters // len(hopes), worth, deadline)
+            style = classify_plan(state, side, plan)
+            if tuple(plan) not in {x.key for x in done + made} and style in allowed:
+                made.append(Candidate(plan, style, tuple(plan), note=COUNTER))
+        evaluate_all(made)
+        done += [c for c in made if c.row]
+        if replies and complete is None and time.perf_counter() < deadline:
+            targets = {max(done, key=lambda c: c.mean).key: 0.5}
+            hope = max(done, key=lambda c: sum(w * v for w, v in zip(likelihood, c.row))).key
+            targets[hope] = targets.get(hope, 0.0) + 0.5
+            worst = min(range(len(cols)), key=lambda j: sum(w * next(c.row[j] for c in done if c.key == k) for k, w in targets.items()))
+            reply, _ = improve(state, 1 - side, cols[worst], list(targets.items()), foe_ctx, rng, replies, lambda q, ours: worth(q, ours, 1 - side), deadline)
+            if reply not in cols:
+                cols.append(reply)
+                likelihood = [w * (1.0 - REPLY_LIKELIHOOD) for w in likelihood] + [REPLY_LIKELIHOOD]
+                for c in done:
+                    v, lost, decided = simulate(state, side, c.plan, reply, evaluation_cache=evaluation_cache, lookahead_turns=lookahead_turns, weights=weights)
+                    sims += 1
+                    n = len(c.row)
+                    c.row.append(v)
+                    lowest = sorted(c.row)[:max(1, int(math.ceil((n + 1) * 0.25)))]
+                    c.mean, c.worst = (c.mean * n + v) / (n + 1), sum(lowest) / len(lowest)
+                    c.risk, c.win, c.lose = (c.risk * n + lost) / (n + 1), (c.win * n + (decided > 0)) / (n + 1), (c.lose * n + (decided < 0)) / (n + 1)
     if not done:                                                                    # out of time before one candidate was valued: a plain plan is still a plan
         style = "core_hold" if "core_hold" in allowed else allowed[0]                 # a legal fallback from the feasible styles, never one outside them
         plan = build_plan(ctx, style, rng, noise=0.0)
@@ -388,27 +491,11 @@ def run_search(state: State, side: int, model: OpponentModel, styles: Sequence[s
         mix, security = [1.0] * len(done), done[0].worst
     return SearchResult(done, len(cols), sims, (time.perf_counter() - t0) * 1000.0, mix, security, truncated, cache_hits, len(evaluation_cache), complete is not None,
                         security_upper=upper, gap=None if upper is None else max(0.0, upper - security), allowed=allowed,
-                        stratified_columns=0 if complete is not None else coverage, lookahead_turns=lookahead_turns)
+                        stratified_columns=0 if complete is not None else coverage, lookahead_turns=lookahead_turns, columns=cols, likelihood=likelihood)
 
 
-def choose(result: SearchResult, rng: random.Random, *, confidence: float, chosen_style: str | None, style_bonus: float, temperature: float = 0.06,
-           override_margin: float = 0.12) -> tuple[Candidate, dict[str, Any]]:
-    """The final plan: a draw from ``(1-λ)·softmax(value) + λ·equilibrium mix`` where λ falls as the opponent model gains confidence. Plans in the style the
-    learner chose get a bonus, unless that would mean playing one worse than the best by more than ``override_margin`` (then the best style plays: the guardrail).
-
-    The softmax runs over the *eligible* candidates only, with the largest eligible score subtracted, so the best eligible plan always has weight 1 and the
-    normalisation cannot underflow however small the temperature. A candidate whose values are not finite is never eligible; when nothing finite remains, or the
-    distribution is degenerate, the choice is the best finite candidate (``info['degenerate']``)."""
-    cands = result.candidates
-    if not cands:
-        raise ValueError("choose needs at least one candidate")
-    if isinstance(temperature, bool) or not isinstance(temperature, (int, float)) or not math.isfinite(float(temperature)) or temperature <= 0.0:
-        raise ValueError(f"temperature must be a positive finite number, got {temperature!r}")
-    if len(result.mix) != len(cands):
-        raise ValueError("the equilibrium mix does not match the candidates")
-    finite = [i for i, c in enumerate(cands) if math.isfinite(c.mean) and math.isfinite(c.worst)]
-    if not finite:
-        return cands[0], {"lambda": 0.0, "probability": 1.0, "overridden": False, "bestValue": 0.0, "degenerate": True, "worstCase": None}
+def eligible_rows(cands: Sequence[Candidate], finite: Sequence[int]) -> set[int]:
+    """The candidates that may be played: certain wins (against every sampled plan) if there are any, else those that never lose outright, else all of them."""
     sampled_wins = [i for i in finite if cands[i].win == 1.0]
     sampled_safe = [i for i in finite if cands[i].lose == 0.0]
     eligible = set(sampled_wins or sampled_safe or finite)
@@ -423,9 +510,31 @@ def choose(result: SearchResult, rng: random.Random, *, confidence: float, chose
         b = cands[parent]
         if 0.75 * c.mean + 0.25 * c.worst <= 0.75 * b.mean + 0.25 * b.worst + 0.002:
             eligible.discard(i)
-    if not eligible:
-        eligible = set(plain or finite)
-    lam = min(0.8, max(0.15, 0.7 * (1.0 - confidence) + 0.15))
+    return eligible or set(plain or finite)
+
+
+def choose(result: SearchResult, rng: random.Random, *, confidence: float, chosen_style: str | None, style_bonus: float, temperature: float = 0.06,
+           override_margin: float = 0.12, balance: float | None = None) -> tuple[Candidate, dict[str, Any]]:
+    """The final plan: a draw from ``(1-λ)·softmax(value) + λ·equilibrium mix``. λ is ``balance``, or without one it falls as the opponent model gains confidence.
+    Plans in ``chosen_style`` get a bonus in the softmax part, unless that would mean playing one worse than the best by more than ``override_margin`` (then the best style plays: the guardrail).
+
+    The softmax runs over the *eligible* candidates only, with the largest eligible score subtracted, so the best eligible plan always has weight 1 and the
+    normalisation cannot underflow however small the temperature. A candidate whose values are not finite is never eligible; when nothing finite remains, or the
+    distribution is degenerate, the choice is the best finite candidate (``info['degenerate']``)."""
+    cands = result.candidates
+    if not cands:
+        raise ValueError("choose needs at least one candidate")
+    if isinstance(temperature, bool) or not isinstance(temperature, (int, float)) or not math.isfinite(float(temperature)) or temperature <= 0.0:
+        raise ValueError(f"temperature must be a positive finite number, got {temperature!r}")
+    if balance is not None and not 0.0 <= balance <= 1.0:
+        raise ValueError(f"balance is a share between 0 and 1, got {balance!r}")
+    if len(result.mix) != len(cands):
+        raise ValueError("the equilibrium mix does not match the candidates")
+    finite = [i for i, c in enumerate(cands) if math.isfinite(c.mean) and math.isfinite(c.worst)]
+    if not finite:
+        return cands[0], {"lambda": 0.0, "probability": 1.0, "overridden": False, "bestValue": 0.0, "degenerate": True, "worstCase": None}
+    eligible = eligible_rows(cands, finite)
+    lam = min(0.8, max(0.15, 0.7 * (1.0 - confidence) + 0.15)) if balance is None else float(balance)
     best_value = max(cands[i].mean for i in finite)
     overridden = False
     bonus_ok = True

@@ -2,6 +2,7 @@
 which of them Chronos needs."""
 from __future__ import annotations
 
+import contextlib
 import shutil
 import tempfile
 from pathlib import Path
@@ -9,8 +10,11 @@ from pathlib import Path
 from ..tools import startup as T
 from ..tools.startup import Finding, blocking, build_client, check_client, render      # noqa: F401  (re-exported for __main__)
 from .bridge import HUB
+from .checkpoints import checkpoint_folder
+from .tuning import load_deployments, load_evaluation
 
 TITLE = "Chronos"
+POLICY_FOLDER = "style-000000000000"        # as long as the real name
 HERE = Path(__file__).resolve().parent
 REQUIRED = (("PyYAML", "yaml", "6.0", "SLAI's configuration repository"),)
 OPTIONAL = (("numpy", "numpy", "1.24", "a faster equilibrium solve in the SLAI player's search (it works without)"),)
@@ -59,8 +63,8 @@ def check_learner_binding() -> Finding:
         return Finding(name, "warn", f"{type(exc).__name__}: {exc}", "Learning stays off; the SLAI player still plays by search.")
 
 
-def check_learner_persistence(data_dir: Path | None) -> list[Finding]:
-    """Persistence and restore, reported separately, in an isolated child of the configured data directory (removed afterwards): save a checkpoint, start a second
+def check_learner_persistence(data_dir: Path | None, short_dir: Path | None = None) -> list[Finding]:
+    """Persistence and restore, reported separately, in an isolated child of the folder where the checkpoints go (removed afterwards): save a checkpoint, start a second
     service on the same directory, and require it to restore the same parameter hash. This exercises the durable path the learner will really use."""
     names = ("SLAI learner persistence", "SLAI learner restore")
     if data_dir is None:
@@ -68,8 +72,13 @@ def check_learner_persistence(data_dir: Path | None) -> list[Finding]:
     probe: Path | None = None
     try:
         from src.agents.learning.external_dispatch import dispatch                               # type: ignore
-        data_dir.mkdir(parents=True, exist_ok=True)
-        probe = Path(tempfile.mkdtemp(prefix="readiness-", dir=str(data_dir)))
+        learning = data_dir / "learning"
+        learning.mkdir(parents=True, exist_ok=True)
+        folder, problem = checkpoint_folder(learning, POLICY_FOLDER, short_dir)
+        if problem:
+            return [Finding(names[0], "warn", problem, "Choose a shorter folder with --data-dir; learning would not survive a restart."), Finding(names[1], "warn", "not tested", "")]
+        folder.parent.mkdir(parents=True, exist_ok=True)
+        probe = Path(tempfile.mkdtemp(prefix="readiness-", dir=str(folder.parent)))
         first: dict = {}
         res = dispatch(first, _learner_payload("chronos.readiness", str(probe)))
         if res.get("status") != "ok":
@@ -78,7 +87,7 @@ def check_learner_persistence(data_dir: Path | None) -> list[Finding]:
         if saved.get("status") != "ok":
             return [Finding(names[0], "warn", f"{saved.get('code')}: {saved.get('message')}", f"Check that {data_dir} is writable; learning would not survive a restart."),
                     Finding(names[1], "warn", "not tested", "")]
-        out = [Finding(names[0], "ok", "a checkpoint was written and verified in a temporary child of the data directory")]
+        out = [Finding(names[0], "ok", f"a checkpoint was written and verified in a temporary child of {folder.parent}")]
         second: dict = {}
         res2 = dispatch(second, _learner_payload("chronos.readiness", str(probe)))
         want = first["chronos.readiness"].policy.parameter_hash
@@ -94,11 +103,15 @@ def check_learner_persistence(data_dir: Path | None) -> list[Finding]:
     finally:
         if probe is not None:
             shutil.rmtree(probe, ignore_errors=True)
+            for folder in (probe.parent, probe.parent.parent):                                    # what was made for the check goes again; a folder in use is not empty
+                with contextlib.suppress(OSError):
+                    if folder != data_dir:
+                        folder.rmdir()
 
 
-def check_environment(root: Path | None, client_dir: Path, *, app_dir: Path = HERE, data_dir: Path | None = None) -> list[Finding]:
-    """Everything Chronos needs. The NPC modes need only Python; the SLAI player needs SLAI's learner and knowledge repository (errors if missing). The four
-    guarded agents (planning, collaborative, evaluation, observability) are warnings: the decision falls back, and says so, when one does not import."""
+def check_environment(root: Path | None, client_dir: Path, *, app_dir: Path = HERE, data_dir: Path | None = None, short_dir: Path | None = None) -> list[Finding]:
+    """Everything Chronos needs. The NPC modes need only Python; the SLAI player needs SLAI's learner and knowledge repository (errors if missing). The
+    guarded agents are warnings: the player goes on with plain stand-ins, and says so."""
     found = [T.check_python(root, TITLE), T.check_environment_marker(root, TITLE), T.check_slai(root, TITLE, required=True)]
     found += [T.check_dependency(r, TITLE, required=True) for r in REQUIRED]
     found += [T.check_dependency(r, TITLE, required=False) for r in OPTIONAL]
@@ -106,11 +119,31 @@ def check_environment(root: Path | None, client_dir: Path, *, app_dir: Path = HE
     if root is not None and not blocking(found):
         found.append(check_learner_binding())
         if data_dir is not None:
-            found += check_learner_persistence(data_dir)
+            found += check_learner_persistence(data_dir, short_dir)
     found.append(_check_tactics(app_dir))
-    found += T.check_agents(HUB, list(HUB.specs), required=[])
+    found += _check_measured()
+    found += check_agent_imports()
     found.append(check_client(app_dir, client_dir))
     return found
+
+
+def check_agent_imports() -> list[Finding]:
+    """Each agent's module is imported, and nothing is built. The shared ``check_agents`` builds what it checks, and the hub keeps what it built: run before the
+    bridge, that gave the game agents made without SLAI's AgentFactory, so without the Governance gate."""
+    out = []
+    for key, spec in HUB.specs.items():
+        result = HUB.probe(key)
+        out.append(Finding(f"Agent: {spec.label}", "ok" if result["importable"] else "warn", "imports" if result["importable"] else str(result["error"]),
+                           "" if result["importable"] else "The features that use it report why they are unavailable."))
+    return out
+
+
+def _check_measured() -> list[Finding]:
+    """The measured evaluation weights and deployments: an unusable file is a warning, because the player then uses the older rules of thumb."""
+    out = []
+    for name, value, how in (("Learned evaluation", *load_evaluation()), ("Measured deployments", *load_deployments())):
+        out.append(Finding(name, "ok" if value else "warn", how, "" if value else "Restore Chronos's data folder; the SLAI player is weaker without it."))
+    return out
 
 
 def _check_tactics(app_dir: Path) -> Finding:

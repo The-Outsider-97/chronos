@@ -1,0 +1,142 @@
+{
+ "schema": "chronos.deployments.v1",
+ "rules": "chronos.rules.v5",
+ "about": "Score of each deployment against the other strong ones, both sides played by the SLAI player of version 3.6. Screening: every legal army and predefined formation in random pairings; the best eight (ten with Cavalry) and Classic then met in a round robin, both seats, 20 seeds per match-up. 5 moves per turn, no delays.",
+ "seeds": {
+  "screening": "8,000,000 and up",
+  "roundRobin": "8,100,000 and up"
+ },
+ "evidence": {
+  "9": {
+   "screeningGames": 900,
+   "roundRobinGames": 1440,
+   "deploymentsInRoundRobin": 9
+  },
+  "11": {
+   "screeningGames": 900,
+   "roundRobinGames": 1440,
+   "deploymentsInRoundRobin": 9
+  },
+  "13": {
+   "screeningGames": 900,
+   "roundRobinGames": 1440,
+   "deploymentsInRoundRobin": 9
+  },
+  "15": {
+   "screeningGames": 480,
+   "roundRobinGames": 1440,
+   "deploymentsInRoundRobin": 9
+  },
+  "13+cavalry": {
+   "screeningGames": 1080,
+   "roundRobinGames": 2200,
+   "deploymentsInRoundRobin": 11
+  },
+  "15+cavalry": {
+   "screeningGames": 1080,
+   "roundRobinGames": 2200,
+   "deploymentsInRoundRobin": 11
+  }
+ },
+ "boards": {
+  "9": [
+   { "scouts": 7, "cavalry": 0, "formation": "strategos_protection", "score": 0.806, "interval95": [ 0.76, 0.852 ], "worstMatchUp": 0.525 },
+   { "scouts": 7, "cavalry": 0, "formation": "classic", "score": 0.609, "interval95": [ 0.553, 0.666 ], "worstMatchUp": 0.3 },
+   { "scouts": 7, "cavalry": 0, "formation": "flank_reinforcement", "score": 0.553, "interval95": [ 0.491, 0.615 ], "worstMatchUp": 0.075 },
+   { "scouts": 3, "cavalry": 0, "formation": "strategos_protection", "score": 0.548, "interval95": [ 0.493, 0.604 ], "worstMatchUp": 0.35 },
+   { "scouts": 4, "cavalry": 0, "formation": "strategos_protection", "score": 0.492, "interval95": [ 0.434, 0.55 ], "worstMatchUp": 0.2 },
+   { "scouts": 6, "cavalry": 0, "formation": "central_concentration", "score": 0.467, "interval95": [ 0.408, 0.526 ], "worstMatchUp": 0.075 },
+   { "scouts": 6, "cavalry": 0, "formation": "flank_reinforcement", "score": 0.456, "interval95": [ 0.395, 0.518 ], "worstMatchUp": 0.05 }
+  ],
+  "11": [
+   { "scouts": 7, "cavalry": 0, "formation": "distributed_defence", "score": 0.931, "interval95": [ 0.901, 0.962 ], "worstMatchUp": 0.675 },
+   { "scouts": 6, "cavalry": 0, "formation": "flank_reinforcement", "score": 0.684, "interval95": [ 0.618, 0.75 ], "worstMatchUp": 0.025 },
+   { "scouts": 7, "cavalry": 0, "formation": "flank_reinforcement", "score": 0.628, "interval95": [ 0.568, 0.688 ], "worstMatchUp": 0.25 },
+   { "scouts": 5, "cavalry": 0, "formation": "flank_reinforcement", "score": 0.494, "interval95": [ 0.426, 0.561 ], "worstMatchUp": 0.0 },
+   { "scouts": 7, "cavalry": 0, "formation": "central_concentration", "score": 0.478, "interval95": [ 0.419, 0.537 ], "worstMatchUp": 0.15 }
+  ],
+  "13": [
+   { "scouts": 6, "cavalry": 0, "formation": "flank_reinforcement", "score": 0.8, "interval95": [ 0.744, 0.856 ], "worstMatchUp": 0.25 },
+   { "scouts": 5, "cavalry": 0, "formation": "flank_reinforcement", "score": 0.688, "interval95": [ 0.62, 0.755 ], "worstMatchUp": 0.025 },
+   { "scouts": 7, "cavalry": 0, "formation": "flank_reinforcement", "score": 0.662, "interval95": [ 0.605, 0.72 ], "worstMatchUp": 0.325 },
+   { "scouts": 4, "cavalry": 0, "formation": "flank_reinforcement", "score": 0.553, "interval95": [ 0.479, 0.627 ], "worstMatchUp": 0.025 },
+   { "scouts": 7, "cavalry": 0, "formation": "distributed_defence", "score": 0.531, "interval95": [ 0.47, 0.593 ], "worstMatchUp": 0.138 },
+   { "scouts": 7, "cavalry": 0, "formation": "central_concentration", "score": 0.475, "interval95": [ 0.406, 0.544 ], "worstMatchUp": 0.0 }
+  ],
+  "15": [
+   { "scouts": 6, "cavalry": 0, "formation": "flank_reinforcement", "score": 0.909, "interval95": [ 0.874, 0.945 ], "worstMatchUp": 0.425 },
+   { "scouts": 7, "cavalry": 0, "formation": "distributed_defence", "score": 0.828, "interval95": [ 0.781, 0.875 ], "worstMatchUp": 0.4 },
+   { "scouts": 5, "cavalry": 0, "formation": "flank_reinforcement", "score": 0.819, "interval95": [ 0.766, 0.871 ], "worstMatchUp": 0.15 },
+   { "scouts": 4, "cavalry": 0, "formation": "flank_reinforcement", "score": 0.65, "interval95": [ 0.577, 0.723 ], "worstMatchUp": 0.0 },
+   { "scouts": 6, "cavalry": 0, "formation": "distributed_defence", "score": 0.509, "interval95": [ 0.434, 0.585 ], "worstMatchUp": 0.0 }
+  ],
+  "13+cavalry": [
+   { "scouts": 7, "cavalry": 2, "formation": "strategos_protection", "score": 0.8, "interval95": [ 0.759, 0.841 ], "worstMatchUp": 0.525 },
+   { "scouts": 7, "cavalry": 2, "formation": "central_concentration", "score": 0.733, "interval95": [ 0.684, 0.781 ], "worstMatchUp": 0.287 },
+   { "scouts": 7, "cavalry": 2, "formation": "distributed_defence", "score": 0.672, "interval95": [ 0.624, 0.721 ], "worstMatchUp": 0.362 },
+   { "scouts": 6, "cavalry": 2, "formation": "strategos_protection", "score": 0.627, "interval95": [ 0.578, 0.677 ], "worstMatchUp": 0.275 },
+   { "scouts": 7, "cavalry": 2, "formation": "classic", "score": 0.585, "interval95": [ 0.532, 0.638 ], "worstMatchUp": 0.113 },
+   { "scouts": 6, "cavalry": 2, "formation": "central_concentration", "score": 0.525, "interval95": [ 0.471, 0.579 ], "worstMatchUp": 0.225 }
+  ],
+  "15+cavalry": [
+   { "scouts": 7, "cavalry": 2, "formation": "flank_reinforcement", "score": 0.912, "interval95": [ 0.884, 0.941 ], "worstMatchUp": 0.725 },
+   { "scouts": 6, "cavalry": 2, "formation": "flank_reinforcement", "score": 0.795, "interval95": [ 0.748, 0.842 ], "worstMatchUp": 0.175 },
+   { "scouts": 7, "cavalry": 1, "formation": "flank_reinforcement", "score": 0.725, "interval95": [ 0.674, 0.776 ], "worstMatchUp": 0.25 },
+   { "scouts": 7, "cavalry": 2, "formation": "distributed_defence", "score": 0.613, "interval95": [ 0.552, 0.673 ], "worstMatchUp": 0.0 },
+   { "scouts": 6, "cavalry": 0, "formation": "flank_reinforcement", "score": 0.532, "interval95": [ 0.469, 0.596 ], "worstMatchUp": 0.0 },
+   { "scouts": 4, "cavalry": 2, "formation": "flank_reinforcement", "score": 0.463, "interval95": [ 0.403, 0.522 ], "worstMatchUp": 0.025 },
+   { "scouts": 5, "cavalry": 0, "formation": "flank_reinforcement", "score": 0.453, "interval95": [ 0.389, 0.516 ], "worstMatchUp": 0.025 }
+  ]
+ },
+ "matchups": {
+  "9": {
+   "7/0:strategos_protection": { "3/0:strategos_protection": 0.65, "4/0:strategos_protection": 0.525, "5/0:flank_reinforcement": 0.975, "6/0:central_concentration": 0.725, "6/0:classic": 1.0, "6/0:flank_reinforcement": 0.95, "7/0:classic": 0.7, "7/0:flank_reinforcement": 0.925 },
+   "7/0:classic": { "3/0:strategos_protection": 0.575, "4/0:strategos_protection": 0.375, "5/0:flank_reinforcement": 1.0, "6/0:central_concentration": 0.525, "6/0:classic": 0.725, "6/0:flank_reinforcement": 0.75, "7/0:flank_reinforcement": 0.625, "7/0:strategos_protection": 0.3 },
+   "7/0:flank_reinforcement": { "3/0:strategos_protection": 0.625, "4/0:strategos_protection": 0.525, "5/0:flank_reinforcement": 0.95, "6/0:central_concentration": 0.325, "6/0:classic": 0.65, "6/0:flank_reinforcement": 0.9, "7/0:classic": 0.375, "7/0:strategos_protection": 0.075 },
+   "3/0:strategos_protection": { "4/0:strategos_protection": 0.713, "5/0:flank_reinforcement": 0.375, "6/0:central_concentration": 0.925, "6/0:classic": 0.775, "6/0:flank_reinforcement": 0.45, "7/0:classic": 0.425, "7/0:flank_reinforcement": 0.375, "7/0:strategos_protection": 0.35 },
+   "4/0:strategos_protection": { "3/0:strategos_protection": 0.287, "5/0:flank_reinforcement": 0.2, "6/0:central_concentration": 0.775, "6/0:classic": 0.775, "6/0:flank_reinforcement": 0.325, "7/0:classic": 0.625, "7/0:flank_reinforcement": 0.475, "7/0:strategos_protection": 0.475 },
+   "6/0:central_concentration": { "3/0:strategos_protection": 0.075, "4/0:strategos_protection": 0.225, "5/0:flank_reinforcement": 0.625, "6/0:classic": 0.887, "6/0:flank_reinforcement": 0.5, "7/0:classic": 0.475, "7/0:flank_reinforcement": 0.675, "7/0:strategos_protection": 0.275 },
+   "6/0:flank_reinforcement": { "3/0:strategos_protection": 0.55, "4/0:strategos_protection": 0.675, "5/0:flank_reinforcement": 0.9, "6/0:central_concentration": 0.5, "6/0:classic": 0.625, "7/0:classic": 0.25, "7/0:flank_reinforcement": 0.1, "7/0:strategos_protection": 0.05 }
+  },
+  "11": {
+   "7/0:distributed_defence": { "4/0:flank_reinforcement": 0.975, "5/0:flank_reinforcement": 0.975, "6/0:central_concentration": 1.0, "6/0:classic": 1.0, "6/0:flank_reinforcement": 0.975, "7/0:central_concentration": 0.85, "7/0:flank_reinforcement": 0.675, "7/0:strategos_protection": 1.0 },
+   "6/0:flank_reinforcement": { "4/0:flank_reinforcement": 0.925, "5/0:flank_reinforcement": 1.0, "6/0:central_concentration": 0.825, "6/0:classic": 1.0, "7/0:central_concentration": 0.8, "7/0:distributed_defence": 0.025, "7/0:flank_reinforcement": 0.05, "7/0:strategos_protection": 0.85 },
+   "7/0:flank_reinforcement": { "4/0:flank_reinforcement": 0.95, "5/0:flank_reinforcement": 0.925, "6/0:central_concentration": 0.625, "6/0:classic": 0.675, "6/0:flank_reinforcement": 0.95, "7/0:central_concentration": 0.325, "7/0:distributed_defence": 0.325, "7/0:strategos_protection": 0.25 },
+   "5/0:flank_reinforcement": { "4/0:flank_reinforcement": 1.0, "6/0:central_concentration": 0.525, "6/0:classic": 1.0, "6/0:flank_reinforcement": 0.0, "7/0:central_concentration": 0.65, "7/0:distributed_defence": 0.025, "7/0:flank_reinforcement": 0.075, "7/0:strategos_protection": 0.675 },
+   "7/0:central_concentration": { "4/0:flank_reinforcement": 0.25, "5/0:flank_reinforcement": 0.35, "6/0:central_concentration": 0.675, "6/0:classic": 0.95, "6/0:flank_reinforcement": 0.2, "7/0:distributed_defence": 0.15, "7/0:flank_reinforcement": 0.675, "7/0:strategos_protection": 0.575 }
+  },
+  "13": {
+   "6/0:flank_reinforcement": { "4/0:flank_reinforcement": 0.8, "5/0:flank_reinforcement": 0.975, "6/0:classic": 1.0, "7/0:central_concentration": 1.0, "7/0:classic": 1.0, "7/0:distributed_defence": 0.375, "7/0:flank_reinforcement": 0.25, "7/0:strategos_protection": 1.0 },
+   "5/0:flank_reinforcement": { "4/0:flank_reinforcement": 0.95, "6/0:classic": 1.0, "6/0:flank_reinforcement": 0.025, "7/0:central_concentration": 1.0, "7/0:classic": 1.0, "7/0:distributed_defence": 0.425, "7/0:flank_reinforcement": 0.1, "7/0:strategos_protection": 1.0 },
+   "7/0:flank_reinforcement": { "4/0:flank_reinforcement": 0.85, "5/0:flank_reinforcement": 0.9, "6/0:classic": 0.95, "6/0:flank_reinforcement": 0.75, "7/0:central_concentration": 0.4, "7/0:classic": 0.525, "7/0:distributed_defence": 0.6, "7/0:strategos_protection": 0.325 },
+   "4/0:flank_reinforcement": { "5/0:flank_reinforcement": 0.05, "6/0:classic": 1.0, "6/0:flank_reinforcement": 0.2, "7/0:central_concentration": 1.0, "7/0:classic": 1.0, "7/0:distributed_defence": 0.025, "7/0:flank_reinforcement": 0.15, "7/0:strategos_protection": 1.0 },
+   "7/0:distributed_defence": { "4/0:flank_reinforcement": 0.975, "5/0:flank_reinforcement": 0.575, "6/0:classic": 0.85, "6/0:flank_reinforcement": 0.625, "7/0:central_concentration": 0.237, "7/0:classic": 0.45, "7/0:flank_reinforcement": 0.4, "7/0:strategos_protection": 0.138 },
+   "7/0:central_concentration": { "4/0:flank_reinforcement": 0.0, "5/0:flank_reinforcement": 0.0, "6/0:classic": 0.95, "6/0:flank_reinforcement": 0.0, "7/0:classic": 0.863, "7/0:distributed_defence": 0.762, "7/0:flank_reinforcement": 0.6, "7/0:strategos_protection": 0.625 }
+  },
+  "15": {
+   "6/0:flank_reinforcement": { "4/0:distributed_defence": 1.0, "4/0:flank_reinforcement": 1.0, "5/0:flank_reinforcement": 0.85, "6/0:classic": 1.0, "6/0:distributed_defence": 1.0, "7/0:central_concentration": 1.0, "7/0:distributed_defence": 0.425, "7/0:strategos_protection": 1.0 },
+   "7/0:distributed_defence": { "4/0:distributed_defence": 1.0, "4/0:flank_reinforcement": 1.0, "5/0:flank_reinforcement": 0.4, "6/0:classic": 1.0, "6/0:distributed_defence": 0.8, "6/0:flank_reinforcement": 0.575, "7/0:central_concentration": 0.925, "7/0:strategos_protection": 0.925 },
+   "5/0:flank_reinforcement": { "4/0:distributed_defence": 1.0, "4/0:flank_reinforcement": 0.8, "6/0:classic": 1.0, "6/0:distributed_defence": 1.0, "6/0:flank_reinforcement": 0.15, "7/0:central_concentration": 1.0, "7/0:distributed_defence": 0.6, "7/0:strategos_protection": 1.0 },
+   "4/0:flank_reinforcement": { "4/0:distributed_defence": 1.0, "5/0:flank_reinforcement": 0.2, "6/0:classic": 1.0, "6/0:distributed_defence": 1.0, "6/0:flank_reinforcement": 0.0, "7/0:central_concentration": 1.0, "7/0:distributed_defence": 0.0, "7/0:strategos_protection": 1.0 },
+   "6/0:distributed_defence": { "4/0:distributed_defence": 1.0, "4/0:flank_reinforcement": 0.0, "5/0:flank_reinforcement": 0.0, "6/0:classic": 1.0, "6/0:flank_reinforcement": 0.0, "7/0:central_concentration": 0.95, "7/0:distributed_defence": 0.2, "7/0:strategos_protection": 0.925 }
+  },
+  "13+cavalry": {
+   "7/2:strategos_protection": { "6/0:classic": 1.0, "6/2:central_concentration": 0.775, "6/2:classic": 0.85, "6/2:distributed_defence": 0.775, "6/2:strategos_protection": 0.725, "7/1:central_concentration": 0.85, "7/2:central_concentration": 0.713, "7/2:classic": 0.887, "7/2:distributed_defence": 0.525, "7/2:flank_reinforcement": 0.9 },
+   "7/2:central_concentration": { "6/0:classic": 1.0, "6/2:central_concentration": 0.75, "6/2:classic": 0.85, "6/2:distributed_defence": 0.8, "6/2:strategos_protection": 0.675, "7/1:central_concentration": 0.9, "7/2:classic": 0.6, "7/2:distributed_defence": 0.637, "7/2:flank_reinforcement": 0.825, "7/2:strategos_protection": 0.287 },
+   "7/2:distributed_defence": { "6/0:classic": 0.975, "6/2:central_concentration": 0.6, "6/2:classic": 0.7, "6/2:distributed_defence": 0.8, "6/2:strategos_protection": 0.55, "7/1:central_concentration": 0.825, "7/2:central_concentration": 0.362, "7/2:classic": 0.613, "7/2:flank_reinforcement": 0.825, "7/2:strategos_protection": 0.475 },
+   "6/2:strategos_protection": { "6/0:classic": 1.0, "6/2:central_concentration": 0.55, "6/2:classic": 0.9, "6/2:distributed_defence": 0.725, "7/1:central_concentration": 0.9, "7/2:central_concentration": 0.325, "7/2:classic": 0.575, "7/2:distributed_defence": 0.45, "7/2:flank_reinforcement": 0.575, "7/2:strategos_protection": 0.275 },
+   "7/2:classic": { "6/0:classic": 1.0, "6/2:central_concentration": 0.65, "6/2:classic": 0.5, "6/2:distributed_defence": 0.775, "6/2:strategos_protection": 0.425, "7/1:central_concentration": 0.85, "7/2:central_concentration": 0.4, "7/2:distributed_defence": 0.388, "7/2:flank_reinforcement": 0.75, "7/2:strategos_protection": 0.113 },
+   "6/2:central_concentration": { "6/0:classic": 0.975, "6/2:classic": 0.75, "6/2:distributed_defence": 0.562, "6/2:strategos_protection": 0.45, "7/1:central_concentration": 0.762, "7/2:central_concentration": 0.25, "7/2:classic": 0.35, "7/2:distributed_defence": 0.4, "7/2:flank_reinforcement": 0.525, "7/2:strategos_protection": 0.225 }
+  },
+  "15+cavalry": {
+   "7/2:flank_reinforcement": { "4/2:flank_reinforcement": 0.975, "5/0:flank_reinforcement": 0.95, "6/0:classic": 0.975, "6/0:flank_reinforcement": 1.0, "6/1:distributed_defence": 0.975, "6/2:flank_reinforcement": 0.825, "7/0:distributed_defence": 1.0, "7/0:flank_reinforcement": 0.95, "7/1:flank_reinforcement": 0.75, "7/2:distributed_defence": 0.725 },
+   "6/2:flank_reinforcement": { "4/2:flank_reinforcement": 0.95, "5/0:flank_reinforcement": 0.9, "6/0:classic": 0.85, "6/0:flank_reinforcement": 1.0, "6/1:distributed_defence": 0.925, "7/0:distributed_defence": 1.0, "7/0:flank_reinforcement": 0.975, "7/1:flank_reinforcement": 0.675, "7/2:distributed_defence": 0.5, "7/2:flank_reinforcement": 0.175 },
+   "7/1:flank_reinforcement": { "4/2:flank_reinforcement": 0.775, "5/0:flank_reinforcement": 0.85, "6/0:classic": 1.0, "6/0:flank_reinforcement": 1.0, "6/1:distributed_defence": 0.925, "6/2:flank_reinforcement": 0.325, "7/0:distributed_defence": 0.95, "7/0:flank_reinforcement": 0.825, "7/2:distributed_defence": 0.35, "7/2:flank_reinforcement": 0.25 },
+   "7/2:distributed_defence": { "4/2:flank_reinforcement": 0.9, "5/0:flank_reinforcement": 0.0, "6/0:classic": 1.0, "6/0:flank_reinforcement": 0.0, "6/1:distributed_defence": 0.975, "6/2:flank_reinforcement": 0.5, "7/0:distributed_defence": 0.95, "7/0:flank_reinforcement": 0.875, "7/1:flank_reinforcement": 0.65, "7/2:flank_reinforcement": 0.275 },
+   "6/0:flank_reinforcement": { "4/2:flank_reinforcement": 0.275, "5/0:flank_reinforcement": 0.975, "6/0:classic": 1.0, "6/1:distributed_defence": 0.5, "6/2:flank_reinforcement": 0.0, "7/0:distributed_defence": 0.575, "7/0:flank_reinforcement": 1.0, "7/1:flank_reinforcement": 0.0, "7/2:distributed_defence": 1.0, "7/2:flank_reinforcement": 0.0 },
+   "4/2:flank_reinforcement": { "5/0:flank_reinforcement": 0.95, "6/0:classic": 0.95, "6/0:flank_reinforcement": 0.725, "6/1:distributed_defence": 0.625, "6/2:flank_reinforcement": 0.05, "7/0:distributed_defence": 0.6, "7/0:flank_reinforcement": 0.375, "7/1:flank_reinforcement": 0.225, "7/2:distributed_defence": 0.1, "7/2:flank_reinforcement": 0.025 },
+   "5/0:flank_reinforcement": { "4/2:flank_reinforcement": 0.05, "6/0:classic": 1.0, "6/0:flank_reinforcement": 0.025, "6/1:distributed_defence": 0.5, "6/2:flank_reinforcement": 0.1, "7/0:distributed_defence": 0.65, "7/0:flank_reinforcement": 1.0, "7/1:flank_reinforcement": 0.15, "7/2:distributed_defence": 1.0, "7/2:flank_reinforcement": 0.05 }
+  }
+ },
+ "aboutMatchups": "The same round robin match by match: our deployment -> the opponent's -> our score over 40 games. Used when the Prediction Agent can tell which deployment the opponent will choose."
+}

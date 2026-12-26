@@ -175,6 +175,9 @@ html[data-motion="reduce"] { --move-ms: 0ms; }
 .stages li.real, .agents li.real { border-left-color: var(--ok); }
 .stages li.lite, .agents li.lite { border-left-color: #e0b020; }
 .stages li span { color: var(--muted); }
+.council tr.lead td { font-weight: 600; }
+.council .steps { margin: .2rem 0 0; padding-left: 1.2rem; font-size: .8rem; color: var(--muted); }
+.council .steps .current { color: var(--text); font-weight: 600; }
 .agents li small { flex-basis: 100%; }
 .mini-table { width: 100%; border-collapse: collapse; font-size: .75rem; }
 .mini-table th { text-align: left; color: var(--muted); font-weight: 600; padding: .15rem .3rem; }
@@ -309,8 +312,18 @@ html[data-motion="reduce"] .pulse { animation: none; }
   .iconbtn.tiny { width: 2.75rem; height: 2.75rem; }
   .switch { min-height: 2.75rem; }
 }
-/* a player's phone or small tablet: board first, then the orders, then everything else; the buttons that send the turn stay in reach */
+/* a player's phone or small tablet: board first, then the orders, then everything else; the button that sends the turn stays at the bottom of the screen */
+.dock { display: none; }
 @media (max-width: 1180px) {
+  body:has(.app.table > .dock:not([hidden])) { --dock: calc(4.4rem + env(safe-area-inset-bottom, 0px)); }
+  .app.table > .dock:not([hidden]) { position: fixed; inset: auto 0 0 0; z-index: 30; min-height: var(--dock); box-sizing: border-box; display: flex; align-items: center; justify-content: space-between; gap: .8rem;
+    padding: .6rem max(.9rem, env(safe-area-inset-right, 0px)) calc(.6rem + env(safe-area-inset-bottom, 0px)) max(.9rem, env(safe-area-inset-left, 0px)); border-width: 1px 0 0; box-shadow: 0 -8px 24px rgba(0, 0, 0, .25); background: var(--surface); }
+  .app.table > .dock p { margin: 0; min-width: 0; flex: 1 1 auto; }
+  .app.table > .dock .btn { flex: none; min-height: 3rem; padding-inline: 1.4rem; }
+  .app.table .plan-actions .lock-in { display: none; }
+  .app.table:has(> .dock:not([hidden])) { padding-bottom: var(--dock); }
+  html:has(.app.table > .dock:not([hidden])) { scroll-padding-bottom: 5rem; }
+  body:has(.app.table > .dock:not([hidden])) .toasts { inset: .6rem .6rem auto auto; }                      /* not over the player's own pieces */
   body:has(.app.table) { overflow-x: hidden; }
   .app.table .main { display: contents; }
   .app.table > .top { order: 0; }
@@ -342,5 +355,4 @@ html[data-motion="reduce"] .pulse { animation: none; }
   .app.table .piece .ring { border-width: 2px; }
   .app.table .piece .dot { width: 62%; height: 62%; }
   .app.table .piece.warden .ring, .app.table .piece.cavalry .ring { border-width: 4px; }
-  .app.table .plan-actions { position: sticky; bottom: 0; z-index: 8; padding: .5rem 0; background: var(--glass); backdrop-filter: blur(8px); }
 }

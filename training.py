@@ -8,6 +8,7 @@ A resumed learner credits only decisions made after restart.
 Evaluation scope is declared, not implied (``BatchConfig.opponent_adaptation``): ``frozen`` evaluates the whole agent (policy *and* opponent models) without any
 update, ``session`` lets the opponent models adapt in memory from an empty start, never saved, and ``persist`` (training only) saves what they learn. Every
 mode keeps its opponent models in its own directory (``<data-dir>/<namespace>/<mode>``), so evaluations cannot influence each other or a training run.
+``python -m applications.chronos.training ablate`` and ``... promote`` play whole players against each other instead: see ``trials``.
 Scores come with intervals over matched *clusters* (the two games of a pair), see ``stats``.
 """
 from __future__ import annotations
@@ -34,13 +35,18 @@ from . import rules as R
 from . import stats
 from .brain import BrainConfig, ModelBook, SlaiBrain
 from .bridge import SlaiBridge
+from .council import CouncilRecord
 from .knowledge import TacticStore, load_library
 from .learner import ChronosLearner, schema_fingerprint
 from .match import Match
 from .npc import Npc
-from .opponent import OpponentModel
+from .opponent import ARM_NAMES, OpponentModel
 from .seeds import decision_seed                      # noqa: F401  (re-exported: the benchmark runner imports it from here)
 from .store import Store
+from .tuning import load_deployments, load_evaluation
+
+
+POLICY_BALANCE = 0.6
 
 
 @dataclass(frozen=True)
@@ -67,6 +73,11 @@ class BatchConfig:
     custom_slots: tuple[int, ...] | None = None
     armies: tuple[int | str, ...] = (R.CLASSIC_SCOUTS,)       # per seat: Scouts (2..7), 'scouts/cavalry' (e.g. '6/2'), or 'adaptive': SLAI picks army and formation together from its own results
     cavalry: bool = False                                     # the match lets a side field Cavalry (13x13 and 15x15 only)
+    balance: float | None = None                              # share of the equilibrium mix. None: 1 without a learner (the application's player), POLICY_BALANCE with one
+
+    def share(self) -> float:
+        """With a share of 1 a policy has no influence, so nothing could be learned about it: a batch with a learner gives the policy a say."""
+        return self.balance if self.balance is not None else 1.0 if self.mode == 'off' else POLICY_BALANCE
 
     def adaptation(self) -> str:
         return self.opponent_adaptation or ('persist' if self.mode == 'train' else 'frozen')
@@ -81,6 +92,8 @@ class BatchConfig:
             raise ValueError('board sizes must be 9, 11, 13 or 15')
         if not self.opponents or any(o not in ('rookie', 'regular', 'veteran', 'self') for o in self.opponents):
             raise ValueError('opponents are rookie, regular, veteran or self')
+        if not 0.0 <= self.share() <= 1.0:
+            raise ValueError('balance is a share between 0 and 1')
         if self.samples < 1 or self.per_style < 1 or self.think_ms < 1:
             raise ValueError('search budgets must be positive')
         R.Rules(max_turns=self.max_turns, moves_per_turn=self.moves_per_turn, tactical_delays=self.tactical_delays, max_delays=self.max_delays).validate_new_match()
@@ -110,7 +123,7 @@ class BatchConfig:
             raise ValueError('resume_run_id must be the full 64-character batch run ID')
 
 
-BATCH_SCHEMA = 'chronos.batch.v4'
+BATCH_SCHEMA = 'chronos.batch.v5'                  # v5: the learned evaluation, the balance and the measured deployments are part of the identity
 
 
 def parse_army(value: Any) -> R.Army:
@@ -166,9 +179,17 @@ def _agent_state(brain: SlaiBrain, config: BatchConfig) -> dict[str, Any]:
         policy['service_config'] = asdict(service.config)
         policy['service_config']['checkpoint_dir'] = bool(service.config.checkpoint_dir)
     keys = {'slai' if name == 'self' else f'npc:{name}' for name in config.opponents}
-    opponents = {key: copy.deepcopy(vars(brain.book.get(key))) for key in sorted(keys)}
+    models = {key: brain.book.get(key) for key in sorted(keys)}
+    opponents = {key: {**copy.deepcopy(vars(m)), 'council': m.council.to_json()} for key, m in models.items()}
     state = {'mode': brain.learner.mode, 'policy': policy, 'opponents': opponents}
     return json.loads(json.dumps(state, allow_nan=False))
+
+
+def _brain_settings(brain: SlaiBrain) -> dict[str, Any]:
+    """The player's settings as they appear in a manifest (JSON has neither tuples nor armies as keys)."""
+    settings = {k: v for k, v in vars(brain.config).items() if k not in ('deployments', 'matchups')}
+    settings['deployments'] = {board: [[*army, formation, score] for (army, formation), score in arms.items()] for board, arms in brain.config.deployments.items()}
+    return json.loads(json.dumps(settings, allow_nan=False))
 
 
 def _save_run(store: Store, run_id: str, run: dict[str, Any]) -> None:
@@ -217,7 +238,7 @@ def _resume_agent(brain: SlaiBrain, config: BatchConfig, cursor: dict[str, Any])
         model = OpponentModel(key)
         if set(snapshot) != set(vars(model)) or snapshot.get('key') != key:
             raise ValueError('Cannot resume: opponent snapshot is incompatible')
-        vars(model).update(copy.deepcopy(snapshot))
+        vars(model).update({**copy.deepcopy(snapshot), 'council': CouncilRecord.from_json(snapshot['council'], ARM_NAMES)})
         snapshots[key] = model
     if cursor['policy'] is not None:
         service = brain.learner.services['chronos.style']
@@ -248,7 +269,7 @@ def _prepare_run(config: BatchConfig, brain: SlaiBrain, store: Store) -> tuple[s
                 and not any(stage.state == 'ready' for stage in brain.bridge.stages.values()))
     manifest = {'schema': BATCH_SCHEMA, 'config': settings, 'rules': R.RULES_VERSION,
                 'learningFingerprint': schema_fingerprint(), 'code': _code_identity(),
-                'brainConfig': asdict(brain.config), 'tactics': copy.deepcopy(brain.tactics.by_id),
+                'brainConfig': _brain_settings(brain), 'tactics': copy.deepcopy(brain.tactics.by_id),
                 'learnerConfig': _learner_settings(brain),
                 'agent': _agent_state(brain, config), 'cacheable': verified}
     if not verified:
@@ -321,8 +342,8 @@ def run_batch(config: BatchConfig, directory: Path, *, brain: SlaiBrain | None =
                 raise RuntimeError(f'checkpoint selection failed: {restored}')
         brain = SlaiBrain(bridge, learner, TacticStore(directory / config.namespace / config.mode / 'knowledge.sqlite3', load_library(Path(__file__).parent / 'data/tactics.json')),
                           ModelBook(store.load_model, store.save_model),
-                          BrainConfig(think_ms=config.think_ms, samples=config.samples, per_style=config.per_style,
-                                      opponent_learning=config.brain_learning()), seed=config.seed)
+                          BrainConfig(think_ms=config.think_ms, samples=config.samples, per_style=config.per_style, balance=config.share(), policy_say=config.mode != 'off',
+                                      weights=load_evaluation()[0], deployments=load_deployments()[0], council=False, opponent_learning=config.brain_learning()), seed=config.seed)
     records: list[dict[str, Any]] = []
     cpu_start = time.process_time()
     wall_start = time.perf_counter()
@@ -472,7 +493,7 @@ def run_batch(config: BatchConfig, directory: Path, *, brain: SlaiBrain | None =
             raise RuntimeError('policy-frozen evaluation changed the policy')
         if config.adaptation() == 'frozen' and final_state['opponents'] != manifest['agent']['opponents']:
             raise RuntimeError('frozen evaluation changed an opponent model')
-        if (_code_identity() != manifest['code'] or asdict(brain.config) != manifest['brainConfig']
+        if (_code_identity() != manifest['code'] or _brain_settings(brain) != manifest['brainConfig']
                 or brain.tactics.by_id != manifest['tactics'] or _learner_settings(brain) != manifest['learnerConfig']):
             raise RuntimeError('Experiment code or fixed settings changed during execution; results were not certified')
         report = {**manifest, 'runId': run_id, 'summary': summarize(records), 'records': records,
@@ -518,6 +539,10 @@ def run_batch(config: BatchConfig, directory: Path, *, brain: SlaiBrain | None =
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] in ('ablate', 'promote'):
+        from .trials import main as trials
+        return trials(argv)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--data-dir', type=Path, required=True, help='isolated simulation output and policy directory')
     parser.add_argument('--mode', choices=('off', 'evaluate', 'train'), default='evaluate')
@@ -530,6 +555,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--think-ms', type=int, default=1000)
     parser.add_argument('--max-turns', type=int, default=40)
     parser.add_argument('--moves-per-turn', type=int, choices=R.MATCH_MOVE_LIMITS, default=5)
+    parser.add_argument('--balance', type=float, help=f'share of the equilibrium mix (default: 1 without a learner, {POLICY_BALANCE} with one, so that its choices count)')
     parser.add_argument('--tactical-delays', action='store_true')
     parser.add_argument('--max-delays', type=int, choices=(0, 1), default=1)
     parser.add_argument('--formations', nargs='+', choices=(*R.FORMATION_NAMES, 'adaptive'), default=['classic'])

@@ -11,6 +11,8 @@ One computer runs Chronos and hosts. Everybody else plays in the browser of thei
 
 Your screen is now the shared battlefield, with Player 1 on the left and Player 2 on the right in 2D and in 3D. It shows only what both sides have revealed: while the players deploy or plan you see who is ready, not what they chose. Beside the board are the host controls: pause and resume, remove somebody, give an empty seat to somebody else, declare an absent player beaten, make a new PIN, end the match, and after it a rematch (also with the sides swapped).
 
+On a phone or tablet **Lock in plan** stays at the bottom of the screen, wherever the player has scrolled to.
+
 | Setting | Choices |
 | --- | --- |
 | Board, slots, delays, Cavalry, core points, turn limit | What the rules allow; the rules engine checks the combination (Cavalry only on 13 × 13 and 15 × 15) |
@@ -80,6 +82,8 @@ Every browser is treated as hostile; the server decides everything.
 * A verdict takes SLAI a third of a second or more, so it works beside the game: one thread, a queue of 64 and rests in between. What does not fit is counted and shown.
 
 It recognises known kinds of attack. It is not a proof of safety, and it does not replace keeping the link among the people you invite.
+
+**A SLAI seat keeps its secrets from the host too.** The host reads SLAI's state in the SLAI panel (`/api/slai`) while playing against it. It shows SLAI's army and formation only once the first, blind turn has been resolved, and what SLAI thought about a turn only once that turn is over (`tests/test_player_secrets.py` asks in every phase). A plan that SLAI delivers too late is replaced by the scripted opponent's; it is not shown as SLAI's, and SLAI is not taught that it played it.
 
 **What it does not protect against.** Without a certificate the local connection is **not encrypted**: somebody who can record traffic on the same network could read plans and copy a session cookie. Play on a network you trust. The person at the hosting computer controls the program and its files, so secrecy from the *host* is a matter of what the screen shows, not a cryptographic guarantee.
 

@@ -30,10 +30,16 @@ multiplayer:                   # used only while somebody hosts a match (Multipl
   idle_hours: 12               # a room nobody uses is closed after this
   ai_timeout_s: 20             # a SLAI seat that takes longer is played by the scripted opponent for that turn, and everybody is told
 slai:
-  lookahead_turns: 2           # bounded simultaneous heuristic continuation; 1 disables the extra horizon
+  # All but the first were measured (docs/SLAI.md); the value in brackets restores how the SLAI player played up to version 3.5.
+  council: true                # the SLAI agents decide together (docs/SLAI.md); false: the search alone, as in version 3.6 [false]
+  balance: 1.0                 # without the council: share of the equilibrium mix in the final choice, 0-1; -1 lets it follow what is known about the opponent [-1]
+  lookahead_turns: 1           # 2 adds one guessed turn to every simulation [2]
+  evaluation: learned          # how a position is valued: learned (data/evaluation.json) or hand (set by hand) [hand]
+  deployment: strongest        # SLAI's army and formation: strongest (measured, data/deployments.json) or estimated (a guess, refined by its own results) [estimated]
+  promotion_required: true     # a trained style policy gets its larger share in the council only after "training promote" has shown that it plays better with it [false]
   samples: 28                  # opponent plans sampled per decision
   per_style: 5                 # candidate plans built per style of play
-  style_bonus: 0.07            # how much the learner's chosen style is favoured in the final choice
+  style_bonus: 0.07            # how much the style of a policy that has a say is favoured in the final choice
   override_margin: 0.12        # the learner's choice may not be worse than the best plan found by more than this
   governor: true               # regulate search effort so decisions finish inside the time box (always off when ``app.seed`` is set: repeatable play)
   learning_min_episodes: 4     # finished games before the learner takes an optimiser step

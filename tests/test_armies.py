@@ -13,7 +13,6 @@ from applications.chronos import rules as R
 from applications.chronos.brain import PRIOR_GAMES
 from applications.chronos.bridge import SlaiBridge
 from applications.chronos.control import BudgetGovernor, FLOOR
-from applications.chronos.forecast import MarginTrack, Scoreboard, persistence
 from applications.chronos.learner import FEATURES, feature_vector
 from applications.chronos.heur import random_plan, situation
 from applications.chronos.match import Match, seats_for
@@ -193,7 +192,7 @@ class Routes(unittest.TestCase):
 
 
 class SlaiSeat(unittest.TestCase):
-    def test_the_slai_player_picks_an_army_deploys_it_and_forecasts_while_it_plays(self):
+    def test_the_slai_player_picks_an_army_and_shows_the_choice_only_once_it_is_revealed(self):
         from applications.chronos.tests.support import ROOT
         if ROOT is None:
             self.skipTest("needs the SLAI checkout")
@@ -209,7 +208,7 @@ class SlaiSeat(unittest.TestCase):
                 call("POST", f"/api/matches/{mid}/deployment", {"formation": "classic", "scouts": 6, "confirmed": True})
                 m = app.get(mid)
                 self.assertIn(m.state.armies[1], R.army_options(m.rules))
-                self.assertEqual((app.brain.last_deployment[1]["scouts"], app.brain.last_deployment[1]["cavalry"]), m.state.armies[1])
+                self.assertEqual(call("GET", "/api/slai")["deployment"], {})
                 self.assertEqual(R.army_kinds(9, *m.state.armies[1]), tuple(m.state.kinds[9:]))
                 for _ in range(3):
                     if m.over:
@@ -217,9 +216,8 @@ class SlaiSeat(unittest.TestCase):
                     plan = random_plan(m.state, 0, random.Random(7), 3)
                     call("POST", f"/api/matches/{mid}/plan", {"plan": R.plan_view(m.rules, plan)})
                 status = call("GET", "/api/slai")
-                self.assertIn("deployment", status)
-                self.assertIn("prediction", status["agents"])
-                self.assertEqual(status["agents"]["prediction"]["cases"], app.brain.bridge.scoreboard.summary()["cases"])
+                self.assertEqual((status["deployment"][1]["scouts"], status["deployment"][1]["cavalry"]), m.state.armies[1])
+                self.assertEqual(status["deployment"][1]["formation"], m.state.formations[1])
                 self.assertTrue(any(d.get("explanation", {}).get("stages", {}).get("control", "").startswith("native") for d in app.get(mid).decisions if d.get("kind") == "slai"))
             finally:
                 app.close()
@@ -331,85 +329,12 @@ class Studies(unittest.TestCase):
         self.assertLessEqual(report['governed']['meanSamples'], 8)
 
 
-class Forecasting(unittest.TestCase):
-    def test_a_forecast_is_reconciled_on_the_turn_it_is_about(self):
-        track = MarginTrack("g:0")
-        self.assertEqual(track.resolve(0.0), [])
-        track.resolve(1.0)
-        track.expect([{"step": 1, "point": 1.0}, {"step": 2, "point": 1.5}], forecast_id="f1", real=True)
-        first = track.resolve(2.0)
-        self.assertEqual([(c["step"], c["reference"], c["candidate"], c["baseline"]) for c in first], [(1, 2.0, 1.0, 1.0)])
-        second = track.resolve(4.0)
-        self.assertEqual([(c["step"], c["reference"], c["candidate"]) for c in second], [(2, 4.0, 1.5)])
-        self.assertEqual(track.pending, [])
-
-    def test_scoreboard_reports_skill_against_the_baseline_and_counts_abstentions(self):
-        board = Scoreboard()
-        board.count("limited", "naive")
-        board.count("abstained", "auto")
-        board.count("baseline", None)
-        board.add([{"block": "a", "reference": 2.0, "candidate": 2.0, "baseline": 1.0}, {"block": "b", "reference": 0.0, "candidate": 1.0, "baseline": 1.0}])
-        s = board.summary()
-        self.assertEqual((s["cases"], s["games"], s["limited"], s["abstained"], s["baselineOnly"]), (2, 2, 1, 1, 1))
-        self.assertAlmostEqual(s["skill"], 1.0 - 0.5 / 1.0)
-        self.assertEqual(Scoreboard().summary()["skill"], None)
-
-    def test_the_baseline_forecast_is_persistence(self):
-        self.assertEqual(persistence([0.0, 3.0]), [{"step": 1, "point": 3.0}, {"step": 2, "point": 3.0}])
-
-    def test_without_the_agent_the_stage_reports_a_baseline(self):
-        bridge = SlaiBridge(enabled=())
-        out = bridge.forecast_margin([0.0, 1.0, 1.0])
-        self.assertEqual(out["status"], "baseline")
-        self.assertTrue(out["how"].startswith("baseline"))
-        self.assertEqual([s["point"] for s in out["steps"]], [1.0, 1.0])
-
+class IndependentCheck(unittest.TestCase):
     def test_an_independent_check_is_not_faked_when_the_agent_is_missing(self):
         bridge = SlaiBridge(enabled=())
         out = bridge.independent_check("control", [{"block": "a", "reference": [1.0], "candidate": [1.0], "baseline": [2.0]}])
         self.assertEqual(out["status"], "not checked")
         self.assertIn("reason", out)
-
-    def test_a_fake_prediction_agent_is_used_and_reconciled(self):
-        calls: list[tuple[str, dict]] = []
-
-        class Agent:
-            def predict(self, **req):
-                calls.append(("predict", req))
-                return {"data": {"status": "limited", "model": {"model_id": "naive"}, "forecast_id": "fc-1",
-                                 "forecasts": [{"step": 1, "time": "t1", "point": 2.0}, {"step": 2, "time": "t2", "point": 2.5, "lower": 1.0, "upper": 4.0}]}}
-
-            def submit_outcome(self, **req):
-                calls.append(("outcome", req))
-                return {"data": {"state": "reconciled"}}
-
-            def get_predictive_health(self, **req):
-                return {"data": {"targets": [{"target_id": req["target_id"], "status": "insufficient_outcomes"}]}}
-
-        bridge = SlaiBridge(enabled=("prediction",))
-        bridge.inject("prediction", Agent())
-        out = bridge.forecast_margin([0.0, 1.0, 2.0])
-        self.assertEqual((out["status"], out["forecastId"], out["model"]), ("limited", "fc-1", "naive"))
-        self.assertEqual(out["steps"][1]["interval"], [1.0, 4.0])
-        request = calls[0][1]
-        self.assertEqual(len(request["data"]["observations"]), 3)
-        times = [o["observed_at"] for o in request["data"]["observations"]]
-        self.assertEqual(times, sorted(times))
-        bridge.report_outcome({"real": True, "forecastId": "fc-1", "step": 1, "time": "t1", "reference": 2.0})
-        self.assertEqual(calls[1][1]["forecast_id"], "fc-1")
-        self.assertEqual(bridge.last_health["status"], "insufficient_outcomes")
-
-    def test_an_abstaining_agent_falls_back_and_says_why(self):
-        class Agent:
-            def predict(self, **req):
-                return {"data": {"status": "abstained", "abstention": {"reason": "stale_data"}, "model": {"model_id": "auto"}, "forecasts": []}}
-
-        bridge = SlaiBridge(enabled=("prediction",))
-        bridge.inject("prediction", Agent())
-        out = bridge.forecast_margin([0.0, 1.0, 2.0])
-        self.assertEqual(out["status"], "baseline")
-        self.assertIn("stale_data", out["how"])
-        self.assertEqual(bridge.scoreboard.abstained, 1)
 
 
 class Adaptation(unittest.TestCase):
@@ -558,9 +483,12 @@ class DeploymentLearning(unittest.TestCase):
             def finish(self, key, winner):
                 return {"status": "finished"}
 
+            def replaced(self, key, turn, style):
+                raise AssertionError("no plan was replaced")
+
         with tempfile.TemporaryDirectory() as d:
             brain = self.brain(d)
-            brain.learner = Learner()                                   # the models learn from a game only when the learner finished its episode
+            brain.learner = Learner()                                   # the models learn whatever the learner makes of the game
             for resigned, expected in ((1, 1.0), (0, 0.0)):
                 m = deployed(4, 6)
                 m.seats = [{"kind": "slai"}, {"kind": "player"}]

@@ -14,13 +14,16 @@ import json
 from typing import Any
 
 from . import rules as R
-from .heur import Ctx, STYLES, build_plan, classify_plan, plan_stats, random_plan
+from .council import MAX_ARMS, CouncilRecord, InvalidRecord
+from .foresight import situation_code
+from .heur import Ctx, STYLES, build_plan, classify_plan, plan_stats, random_plan, situation
 from .rules import Move, State
 
 DECAY = 0.93                   # weight of a turn one turn later
 PRIOR = 0.5                    # pseudo-count per style before anything is seen
 CONFIDENCE_HALF = 8.0          # turns observed at which the model is trusted half-way
-MODEL_SCHEMA = "chronos.opponent.v5"
+MODEL_SCHEMA = "chronos.opponent.v6"
+READABLE = (MODEL_SCHEMA, "chronos.opponent.v5")               # version 5 is the same without what the council remembers, which then starts empty
 # Adaptation. The opponent can change what it does (a person trying something new, a game that turned). A CUSUM on how much *more surprised* the model is than it
 # expected to be declares a change, and then the old evidence is mostly let go. Calibration. The counts-based forecast is over- or under-confident in a way that
 # depends on the opponent; one exponent fitted online on the model's own forecasts (``beta``: above 1 sharpens, below 1 flattens) corrects it.
@@ -34,6 +37,7 @@ MAX_OPENING_COUNT = 20
 MAX_TILES = max(R.SIZES) ** 2
 ORDER_KINDS = len(R.KIND_NAMES) + 1                           # a slot holds a Scout, a Warden, a Strategos, a Cavalry or a tactical delay (the last column)
 ARMY_KEYS = tuple(R.army_key((s, c)) for s in R.ARMY_SCOUTS for c in range(R.CAVALRY_MAX + 1))
+ARM_NAMES = tuple(f"{a}:{f}" for a in ARMY_KEYS for f in R.FORMATION_NAMES[:-1])           # every deployment that is not custom
 
 
 class InvalidModel(ValueError):
@@ -88,7 +92,7 @@ def validate_model(data: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(armies, dict) or set(armies) - set(names):
         raise InvalidModel("invalid army preferences")
     out["army_counts"] = {n: _number(armies, n, 0.0, 1e9, 0.0) for n in names}
-    arms = {f"{n}:{f}" for n in names for f in R.FORMATION_NAMES[:-1]}
+    arms = set(ARM_NAMES)
     stats = data.get("deployment_stats", {})
     if not isinstance(stats, dict) or set(stats) - arms:
         raise InvalidModel("invalid deployment record")
@@ -99,6 +103,10 @@ def validate_model(data: dict[str, Any]) -> dict[str, Any]:
             raise InvalidModel("a deployment record is impossible (results exceed games)")
         clean_stats[arm] = [float(row[0]), float(row[1])]
     out["deployment_stats"] = clean_stats
+    try:
+        out["council"] = CouncilRecord.from_json(data.get("council"), ARM_NAMES)
+    except (InvalidRecord, TypeError, ValueError, LookupError) as exc:
+        raise InvalidModel(f"council: {exc}") from exc
     if out["pred_hits"] > out["pred_total"]:
         raise InvalidModel("more forecast hits than forecasts")
     openings = data.get("openings", {})
@@ -150,11 +158,12 @@ class OpponentModel:
         self.order_counts = [[0.0] * ORDER_KINDS for _ in range(9)]
         self.brier_raw = 1.0 - 1.0 / len(STYLES)                                # the forecast's Brier score before calibration, for comparison with ``brier``
         self.beta, self.shift_stat, self.shifts = 1.0, 0.0, 0
-        if data and data.get("schema") == MODEL_SCHEMA and data.get("rules") == R.RULES_VERSION:
+        self.council = CouncilRecord()                                          # what the SLAI agents have learned about this opponent (``council``)
+        if data and data.get("schema") in READABLE and data.get("rules") == R.RULES_VERSION:
             ok = validate_model(data)                                      # raises InvalidModel: the caller quarantines the record and starts a fresh model
             self.counts.update(ok["counts"])
             for key in ("turns", "games", "moves_mean", "strategos_rate", "onto_enemy_rate", "pred_hits", "pred_total", "brier", "centre_rate",
-                        "delay_rate", "formation_counts", "order_counts", "army_counts", "deployment_stats", "brier_raw", "beta", "shift_stat", "shifts"):
+                        "delay_rate", "formation_counts", "order_counts", "army_counts", "deployment_stats", "brier_raw", "beta", "shift_stat", "shifts", "council"):
                 setattr(self, key, ok[key])
             self.openings = dict(list(ok["openings"].items())[-MAX_OPENINGS:])
 
@@ -178,6 +187,7 @@ class OpponentModel:
         for s in self.counts:                                       # evidence ages; after a detected change most of it is let go
             self.counts[s] *= FORGET if shifted else DECAY
         self.counts[style] += 1.0
+        self.council.see(self.games, STYLES.index(style), situation_code(situation(state_before, side)), changed=shifted)
         self.turns = self.turns * 0.995 + 1.0
         st = plan_stats(state_before, side, plan)
         a = 0.2
@@ -190,6 +200,8 @@ class OpponentModel:
         if state_before.turn == 1:
             self.formation_counts[state_before.formations[side]] += 1.0
             self.army_counts[R.army_key(state_before.armies[side])] += 1.0
+            if state_before.formations[side] in R.FORMATION_NAMES[:-1]:              # a custom formation is not one of the arms
+                self.council.arms = (self.council.arms + [f"{R.army_key(state_before.armies[side])}:{state_before.formations[side]}"])[-MAX_ARMS:]
         self.strategos_rate += a * (min(1.0, st["strategos"]) - self.strategos_rate)
         self.onto_enemy_rate += a * (min(1.0, st["onto_enemy"]) - self.onto_enemy_rate)
         centre = state_before.rules.mid * state_before.rules.size + state_before.rules.mid
@@ -267,8 +279,8 @@ class OpponentModel:
         return max(d, key=d.get)  # type: ignore[arg-type]
 
     # ---- sampling the opponent's next plan
-    def sample_plan(self, state: State, side: int, rng: random.Random, ctx: Ctx | None = None) -> list[Move]:
-        """A plan ``side`` (the opponent) might play from ``state``: a style drawn from the model, built with that style's own noise; sometimes anything legal."""
+    def sample_plan(self, state: State, side: int, rng: random.Random, ctx: Ctx | None = None, expected: dict[str, float] | None = None) -> list[Move]:
+        """A plan ``side`` (the opponent) might play from ``state``: a style drawn from the model (or from ``expected``, a forecast for this turn), built with that style's own noise; sometimes anything legal."""
         entry = self.openings.get(self._opening_key(state, side)) if state.turn <= 4 else None
         if entry and entry["count"] >= 3 and rng.random() < min(0.35, (entry["count"] - 2) / 20.0):
             plan = [R.DELAY if (p, d) == R.DELAY else (side * state.cap + p, d) for p, d in entry["plan"]]
@@ -279,7 +291,7 @@ class OpponentModel:
                 pass
         if rng.random() < self.random_share * (1.0 - 0.5 * self.confidence()):
             return random_plan(state, side, rng)
-        d = self.distribution()
+        d = expected or self.distribution()
         style = rng.choices(STYLES, [d[s] for s in STYLES])[0]
         low, high = R.required_moves(state, side)
         n = max(low, min(high, int(round(self.moves_mean + rng.choice((-1, 0, 0, 1))))))
@@ -311,7 +323,7 @@ class OpponentModel:
                 "deployment_stats": self.deployment_stats, "brier_raw": self.brier_raw, "beta": self.beta, "shift_stat": self.shift_stat, "shifts": self.shifts,
                 "counts": {k: round(v, 4) for k, v in self.counts.items()}, "turns": round(self.turns, 3), "games": self.games, "moves_mean": round(self.moves_mean, 3),
                 "strategos_rate": round(self.strategos_rate, 4), "onto_enemy_rate": round(self.onto_enemy_rate, 4), "pred_hits": self.pred_hits,
-                "pred_total": self.pred_total}
+                "pred_total": self.pred_total, "council": self.council.to_json()}
 
     def view(self) -> dict[str, Any]:
         return {"key": self.key, "games": self.games, "turnsSeen": round(self.turns, 1), "confidence": round(self.confidence(), 3),
@@ -319,7 +331,7 @@ class OpponentModel:
                 "strategosRate": round(self.strategos_rate, 3), "forecastHits": self.pred_hits, "forecastTotal": self.pred_total,
                 "forecastBrier": round(self.brier, 4), "centreRate": round(self.centre_rate, 3), "openingPositions": len(self.openings),
                 "delayRate": round(self.delay_rate, 3), "formationCounts": dict(self.formation_counts), "armyCounts": dict(self.army_counts),
-                "calibration": {"beta": round(self.beta, 3), "brierRaw": round(self.brier_raw, 4), "brier": round(self.brier, 4)}, "shifts": self.shifts,
+                "calibration": {"beta": round(self.beta, 3), "brierRaw": round(self.brier_raw, 4), "brier": round(self.brier, 4)}, "shifts": self.shifts, "council": self.council.view(),
                 "features": {k: round(v, 3) for k, v in self.features().items()}}
 
     @staticmethod

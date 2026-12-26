@@ -4,14 +4,14 @@ A simultaneous-move strategy game on 9×9, 11×11, 13×13 or 15×15 boards (9, 1
 
 See [strategic expansion: implementation and measured evidence](docs/STRATEGIC_EXPANSION.md) for exact formations, compatibility, tests and benchmark limitations.
 
-* **Player v. SLAI**: you against a player that searches, mixes its play and can learn from completed games when **Train** is enabled.
+* **Player v. SLAI**: you against a player that searches, mixes its play so that no habit gives it away, and remembers how you play.
 * **NPC v. SLAI**: watch SLAI take on a Rookie, Regular or Veteran, a turn at a time or to the end.
 * **Player v. NPC**: you against a scripted opponent.
 * **SLAI v. SLAI**: two independent SLAI seats, including headless self-play.
 * **Multiplayer**: people play each other in the browsers of their own phones, tablets and computers on your network, while your screen is the shared battlefield, or from afar over an encrypted link. See [Multiplayer](#multiplayer).
 
 It runs on your computer (127.0.0.1; a separate server answers other devices only while you host a match): a Python backend on the shared SLAI server (`applications/tools`), a strict-TypeScript client on the shared UI kit, and the
-SLAI player built on SLAI's own services (the external learner, the governed knowledge repository, and the Planning, Collaborative, Evaluation, Observability and Prediction agents). When a game ends, **Play again** starts the same setup at once (or with the seats swapped).
+SLAI player built on SLAI's own services (the governed knowledge repository, the external learner and the Observability Agent while it plays; the Evaluation Agent when something is measured). When a game ends, **Play again** starts the same setup at once (or with the seats swapped).
 
 ## Start it
 
@@ -24,7 +24,8 @@ python -m applications.chronos             # starts the game and opens your brow
 
 Options: `--port`, `--data-dir`, `--no-browser`, `--config`, `--slai-root`, `--dev` (rebuild the web client first when it is out of date), `--build`, and the desktop
 program's `--ready-line`, `--port-fallback`, `--exit-on-stdin-close`. `python applications/chronos/run_chronos.py` starts it too. Your games, what SLAI has learned about
-opponents, its learning checkpoints and your settings are kept in `%LOCALAPPDATA%\SLAI\Chronos` (or `$XDG_DATA_HOME/slai/chronos`). Settings that are not personal
+opponents, its learning checkpoints and your settings are kept in `%LOCALAPPDATA%\SLAI\Chronos` (or `$XDG_DATA_HOME/slai/chronos`). When the real path of that folder is too
+long for Windows (Python from the Microsoft Store), the checkpoints alone go to `%USERPROFILE%\.slai\chronos`. Settings that are not personal
 choices (turn limit, search size, ports) are in `configs/config.yaml`.
 
 The web client is built with `npm install` then `npm run build` in this folder (or start with `--dev`, which builds it when it is missing or out of date).
@@ -51,8 +52,8 @@ one-tile straight movement. Rules are versioned as `chronos.rules.v5`. Unfinishe
   the board to review earlier turns.
 * **Both Strategoi fall.** A dialog asks you to *continue* or *stop*, in secret. See [docs/RULES.md](docs/RULES.md).
 * **Ask SLAI for advice** shows what it would play in your seat and why. It uses only the public board and learns nothing from it.
-* **The SLAI panel** shows, after each of its turns: the style it chose, the tactics it consulted, how it reads you, what the search weighed, and a list of what actually ran
-  (real or fallback). It also shows the learning state and the SLAI agents' health.
+* **The SLAI panel** shows, after each of its turns: which adviser led and how much each counted, what it expected you to do and what you really did, the campaign it is following, the tactics that fit, what the search weighed, and a list of what actually ran
+  (real or fallback). It also shows the learning state, the SLAI agents' health and the Governance gate. SLAI's army is shown once both are revealed, its thoughts about a turn once that turn is over.
 * Settings: board view and style, letters on the pieces, theme and text size, SLAI's thinking time, playback speed, learning mode (Off / Evaluate / Train), a switch to show the tiles the enemy threatens, and a button to
   forget what SLAI has learned about opponents.
 
@@ -81,8 +82,9 @@ geometry tool: every tile is a named box (`A1` ... ) carrying `chronos:*` metada
 * [docs/RULES.md](docs/RULES.md): the rules as implemented, and every place where the printed sheet was unclear and what was decided.
 * [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md): hosting, joining, troubleshooting, security and evidence.
 * [docs/SLAI.md](docs/SLAI.md): how the SLAI player decides and learns, what is reused from SLAI, and how it reports what really ran.
+* [docs/BALANCE.md](docs/BALANCE.md): which armies and formations are strong, and what would change it.
 * [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md): what the audit found, what was changed, what is verified and what is not.
-* [docs/EVALUATION.md](docs/EVALUATION.md): the protocol for the two open questions (is the learned policy stronger; does a clean release verify), with the tooling for each.
+* [docs/EVALUATION.md](docs/EVALUATION.md): how to measure the SLAI player: what each part is worth (`ablate`), when a trained policy gets a say (`promote`), and whether a clean release verifies.
 * [docs/CLASSIFIER_CALIBRATION.md](docs/CLASSIFIER_CALIBRATION.md): what the plan classifier's `probe` reading means and what its calibration does and does not show.
 
 Headless training and frozen evaluation reuse the live match, brain, learning service and checkpoint manager. Use an isolated output directory:
@@ -90,6 +92,11 @@ Headless training and frozen evaluation reuse the live match, brain, learning se
 ```powershell
 python -m applications.chronos.training --data-dir tmp/chronos-experiment --mode train --games 48 --curriculum
 python -m applications.chronos.training --data-dir tmp/chronos-experiment --mode evaluate --games 48 --seed 811791 --namespace heldout
+```
+
+```powershell
+python -m applications.chronos.training ablate --sizes 9 13 --pairs 100                # what each choice in the player's make-up is worth
+python -m applications.chronos.training promote --policy tmp/chronos-experiment/policy   # does the trained policy help? only then does it get a say
 ```
 
 Evaluation is frozen by default: the policy **and** the opponent models stay as they were (`--opponent-adaptation frozen`); `session` lets the opponent models adapt in
@@ -110,9 +117,10 @@ durable training. Self-play uses two SLAI seats in the headless runner; the inte
 | `heur.py`, `npc.py` | Styles of play, plan building, evaluation; the scripted opponents. |
 | `opponent.py`, `search.py` | The opponent model; the matrix-game search. |
 | `brain.py`, `bridge.py`, `learner.py`, `knowledge.py` | The SLAI player and its connections to SLAI. |
+| `tuning.py`, `data/evaluation.json`, `data/deployments.json` | What was measured and is used in play: the weights of the evaluation and the strongest deployments, each with its evidence. |
 | `app.py`, `routes.py`, `store.py`, `preferences.py`, `startup.py` | Server, API, storage (a saved game or opponent model that cannot be restored is moved aside, never deleted), settings, `--check`. |
 | `multiplayer.py`, `lan.py`, `tunnel.py`, `sentinel.py`, `qr.py` | Hosted matches: rooms and their stages; the separate network servers; the way in from the internet; SLAI's watch over the door; the QR code. |
-| `seeds.py`, `stats.py`, `training.py`, `benchmarks.py`, `calibrate_classifier.py` | Per-decision random streams, matched-pair statistics, headless training and frozen evaluation, the archived search benchmark, the classifier calibration. |
+| `seeds.py`, `stats.py`, `training.py`, `trials.py`, `benchmarks.py`, `calibrate_classifier.py` | Per-decision random streams, matched-pair statistics, headless training and frozen evaluation, whole players against each other (`ablate`, `promote`), the archived search benchmark, the classifier calibration. |
 | `models3d.py`, `model3d.py`, `assets/models/` | The board and pieces as `.sgeo` (generator, loader/flattener, the files). |
 | `data/tactics.json` | The governed tactics library. |
 | `src/client/` | The strict-TypeScript web client (`chronos.css`, `index.html`, and `join.html` for players). `colors.ts` is the only definition of the players' colours; `table.ts`, `join.ts`, `lobby.ts` are multiplayer. `board.ts` is the flat board, `board3d.ts` + `scene3d.ts` + `camera3d.ts` the WebGL one; `board-model.ts` is the logic both share. |
@@ -129,7 +137,7 @@ python -m applications.chronos.tests.measure_multiplayer             # from the 
 
 ## Strategic configuration and verification
 
-`app.moves_per_turn` in `configs/config.yaml` defaults to 5; the New game dialog selects 3, 4, 5 or 6 for each match. `app.tactical_delays` defaults to false and `app.max_delays` to 1 (0 or 1 allowed). Both sides share immutable match settings. `slai.lookahead_turns` chooses one or two bounded heuristic turns (default 2); this is not a full-game equilibrium solver.
+`app.moves_per_turn` in `configs/config.yaml` defaults to 5; the New game dialog selects 3, 4, 5 or 6 for each match. `app.tactical_delays` defaults to false and `app.max_delays` to 1 (0 or 1 allowed). Both sides share immutable match settings. `slai.lookahead_turns` chooses one or two bounded heuristic turns (default 1: the second one was measured and weakens play); this is not a full-game equilibrium solver.
 
 Custom presets, deployments, explicit delay actions and initial positions are preserved by the existing SQLite/document store. A completed game can be exported; unfinished games are saved privately so their deterministic AI seed cannot leak. The administrative server is reachable from this computer only; hosting a match opens a separate, restricted server on the local network (see [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md)).
 

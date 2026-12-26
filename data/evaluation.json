@@ -1,0 +1,38 @@
+{
+ "schema": "chronos.evaluation.v1",
+ "rules": "chronos.rules.v5",
+ "about": "Weights of the position evaluation: value = tanh(half the weighted sum of the features). Fitted, not set by hand.",
+ "features": [
+  "core",
+  "near",
+  "material",
+  "centre",
+  "adv",
+  "safety",
+  "race"
+ ],
+ "weights": [
+  1.5821,
+  0.3731,
+  -0.3846,
+  -0.2995,
+  9.9797,
+  -0.1767,
+  2.6914
+ ],
+ "evidence": {
+  "method": "logistic regression of the result on the features of the positions before each turn, L2 penalty 1, no intercept (the features change sign with the side)",
+  "games": 1600,
+  "positions": 16988,
+  "board": "13x13, Classic armies, 5 moves",
+  "seeds": "3,200,000 and up",
+  "players": "computer players only",
+  "heldOut": {
+   "games": 400,
+   "logLoss": 0.6068,
+   "handSetLogLoss": 0.6325,
+   "coinLogLoss": 0.6931
+  },
+  "alternatives": "A fit per board and a fit on 6,300 games with random armies, boards and settings (seeds 7,000,000 and up) were not stronger in play: 0.500 [0.487, 0.513] over 711 pairs, so this one stayed."
+ }
+}

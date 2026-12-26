@@ -7,13 +7,20 @@ permissions:
   contents: read
 jobs:
   backend:
+    # Twice: against the commit of SLAI that Chronos was last tested with (raise it on purpose, with a full local run), and against SLAI's
+    # development branch as it is today, so that a change there that breaks Chronos shows up here first.
+    strategy:
+      fail-fast: false
+      matrix:
+        slai: [68c920c4ff6dd1cd9ba4745a0176804bf4bd99ec, SLAI-v.2.5]
+    name: backend (SLAI ${{ matrix.slai }})
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: The-Outsider-97/SLAI
-          ref: 8b14b8719c6ae71e6bac93e15837e603ded1e0c8
+          ref: ${{ matrix.slai }}
           path: SLAI
           submodules: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -23,7 +30,8 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install numpy PyYAML cryptography
-      - run: python -m pip install torch --index-url https://download.pytorch.org/whl/cpu   # SLAI's safety modules need it
+      - run: python -m pip install torch --index-url https://download.pytorch.org/whl/cpu   # SLAI's safety modules and the Adaptive Agent need it
+      - run: python -m pip install jsonschema gymnasium pgmpy Pympler Metaphone regex requests psutil opencv-python-headless   # the SLAI agents that play (test_council)
       - name: Complete Python suite with real SLAI integration
         working-directory: SLAI
         env:
@@ -36,7 +44,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: The-Outsider-97/SLAI
-          ref: 8b14b8719c6ae71e6bac93e15837e603ded1e0c8
+          ref: 68c920c4ff6dd1cd9ba4745a0176804bf4bd99ec
           path: SLAI
           submodules: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

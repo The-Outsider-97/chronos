@@ -7,7 +7,7 @@ import { Board } from "./board.js";
 import { Board3D } from "./board3d.js";
 import { BoardModel } from "./board-model.js";
 import { applyPlayerColors, pageTheme } from "./colors.js";
-import { boardSwitches } from "./panels.js";
+import { boardSwitches, redraw } from "./panels.js";
 import { Timeline } from "./timeline.js";
 const systemLight = window.matchMedia("(prefers-color-scheme: light)");
 let shownAppearance = "";
@@ -55,11 +55,14 @@ export function mount(app, parts) {
     const viewbar = h("div", { class: "viewbar-host" });
     const cover = h("div", { class: "cover", hidden: true });
     const stage = h("section", { class: "stage", attrs: { "aria-label": "Board" } }, viewbar, board.el, board3d.el, cover);
-    root.replaceChildren(h("div", { class: `app${parts.kind ? ` ${parts.kind}` : ""}` }, header, h("main", { class: "main" }, left, stage, right), timeline.el));
+    const dock = h("section", { class: "dock glass", hidden: true, attrs: { "aria-label": "Send your turn" } });
+    root.replaceChildren(h("div", { class: `app${parts.kind ? ` ${parts.kind}` : ""}` }, header, h("main", { class: "main" }, left, stage, right), timeline.el, parts.dock ? dock : null));
     let barShown = "";
     const drawHeader = steady(header, () => parts.header(header)), drawLeft = steady(left, () => parts.left(left)), drawRight = steady(right, () => parts.right(right));
     let front = null;
     const drawCover = steady(cover, () => cover.replaceChildren(...(front ? [front] : [])));
+    let docked = [];
+    const drawDock = steady(dock, () => redraw(dock, docked));
     const drawTimeline = steady(timeline.el, () => timeline.update());
     const render = () => {
         dress(app.prefs, app.boardStyle);
@@ -79,6 +82,10 @@ export function mount(app, parts) {
         front = parts.cover?.() ?? null;
         cover.hidden = front === null;
         drawCover();
+        const bar = parts.dock?.() ?? null;
+        dock.hidden = bar === null;
+        docked = bar ?? [];
+        drawDock();
         board3d.update();
         if (!three)
             board.update();

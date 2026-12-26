@@ -9,7 +9,7 @@ import { newGameDialog } from "./dialogs.js";
 import { planRows, searchRows } from "./search-view.js";
 import { KIND_LABEL, KIND_REACH, KIND_VALUE, SIDE_NAME, describeMove, planProblem, reasonText, scoreText, tileName } from "./logic.js";
 import { BOARD_STYLES } from "./model3d.js";
-import type { AgentStatus, BridgeStatus, Explanation, IndependentCheck, Learning, Side, SlaiStatus } from "./types.js";
+import type { AgentStatus, BridgeStatus, CouncilView, Explanation, IndependentCheck, Learning, Side, SlaiStatus } from "./types.js";
 
 const pct = (v: number | undefined, digits = 0): string => (v === undefined || !Number.isFinite(v) ? "–" : `${(v * 100).toFixed(digits)}%`);
 const num = (v: number | undefined | null, digits = 2): string => (v === undefined || v === null || !Number.isFinite(v) ? "–" : v.toFixed(digits));
@@ -139,6 +139,27 @@ export function deploymentCards(app: App): HTMLElement[] {
   return blocks;
 }
 
+/** What the turn's main button needs to know. The plan card and the bar at the bottom of a player's device show the same. */
+function planState(app: App): { need: { min: number; max: number }; problem: string | null; lock: () => HTMLElement; choose: () => HTMLElement | null } {
+  const m = app.match;
+  const need = m && app.viewer !== null ? m.required[app.viewer] : { min: 1, max: m?.rules.movesPerTurn ?? app.boot.rules.movesPerTurn };
+  const problem = planProblem(app.draft.moves, need);
+  return { need, problem,
+    lock: () => h("button", { class: "btn primary lock-in", type: "button", text: "Lock in plan", disabled: !app.canPlan || problem !== null, on: { click: () => void app.sendPlan() } }),
+    choose: () => app.canChoose ? h("button", { class: "btn primary", type: "button", text: "Make your secret choice", on: { click: () => app.onChoiceNeeded() } }) : null };
+}
+
+/** The bar that stays at the bottom of a player's phone or tablet: how far the plan is, and the button that sends it. On a wide screen the plan card has the button (chronos.css). */
+export function planDock(app: App): HTMLElement[] {
+  const m = app.match;
+  if (!m) return [];
+  const { need, problem, lock, choose } = planState(app);
+  const choice = choose();
+  const text = app.myPlanSent ? "✓ Locked in. Waiting for the other side." : app.playing ? "The turn is being played." : choice ? "Your decision is needed." : !app.canPlan ? "Please wait." :
+    app.draft.length > 0 && problem ? problem : `${app.draft.movementCount} of ${need.max} moves planned`;
+  return [h("p", { class: "small", text }), choice ?? lock()];
+}
+
 /** Ordering the turn: what the plan still needs, and the buttons to lock it in, clear it, delay, and ask for advice. */
 export function planCards(app: App, advice: boolean): HTMLElement[] {
   const blocks: HTMLElement[] = [];
@@ -146,20 +167,18 @@ export function planCards(app: App, advice: boolean): HTMLElement[] {
   if (!m) return blocks;
   const actions = h("div", { class: "actions plan-actions" });
   const add = (...items: Array<HTMLElement | null>): void => { for (const item of items) if (item) actions.append(item); };
-  const need = app.viewer !== null ? m.required[app.viewer] : { min: 1, max: m?.rules.movesPerTurn ?? app.boot.rules.movesPerTurn };
-  const problem = planProblem(app.draft.moves, need);
-  const ready = problem === null;
+  const { need, problem, lock, choose } = planState(app);
   blocks.push(h("section", { class: "card flat" }, h("h3", { class: "cap-title", text: "Your plan" }),
     h("p", { class: "small", text: app.myPlanSent ? "Plan locked in. Waiting for the other side." : `${app.draft.movementCount} of ${need.max} movements in ${app.draft.length} of ${m.rules.movesPerTurn} execution slots${need.min > 1 ? ` · every piece must move (${need.min})` : ""}. Moves are played in slot order; the other side's plan stays hidden until the turn is played.` }),
     actions));
   if (problem && !app.myPlanSent) blocks.push(h("p", { class: "small plan-feedback", attrs: { role: "status", "aria-live": "polite" }, text: problem }));
   add(
-    h("button", { class: "btn primary", type: "button", text: "Lock in plan", disabled: !app.canPlan || !ready, on: { click: () => void app.sendPlan() } }),
+    lock(),
     h("button", { class: "btn", type: "button", text: "Clear", disabled: !app.canPlan || app.draft.length === 0, on: { click: () => { app.draft.clear(); app.selected = null; app.changed(); } } }),
     m.rules.tacticalDelays ? h("button", { class: "btn", type: "button", text: "⏳ Insert Delay", attrs: { title: "Use one slot without moving. Later orders keep their slots. Reorder or remove this action in the timeline." },
       disabled: !app.canPlan || app.draft.full() || app.draft.length === 0 || app.draft.moves.some((mv) => mv.action === "delay") || (m.rules.maxDelays ?? 1) === 0,
       on: { click: () => { app.draft.insertDelay(); app.changed(); } } }) : null,
-    app.canChoose ? h("button", { class: "btn primary", type: "button", text: "Make your secret choice", on: { click: () => app.onChoiceNeeded() } }) : null,
+    choose(),
     advice ? h("button", { class: "btn", type: "button", text: "Ask SLAI for advice", disabled: !app.canPlan, on: { click: () => void app.askAdvice() } }) : null,
     app.advice ? h("button", { class: "btn", type: "button", text: "Use that plan", disabled: !app.canPlan, on: { click: () => app.useAdvice() } }) : null,
     h("button", { class: "btn danger", type: "button", text: "Resign", disabled: app.busy || app.playing, on: { click: () => confirmResign(app) } }));
@@ -249,17 +268,40 @@ function stagesList(stages: Record<string, string> | undefined): HTMLElement | n
   return h("ul", { class: "stages" }, Object.entries(stages).map(([name, how]) => h("li", { class: how.startsWith("real") ? "real" : how === "off" ? "off" : "lite" }, h("b", { text: name }), h("span", { text: how }))));
 }
 
+/** What each SLAI agent decided this turn, and how good its advice turned out to be. */
+function councilBlock(c: CouncilView): HTMLElement[] {
+  const f = c.forecast, r = c.review;
+  const models = Object.entries(f.models);
+  const blocks = [h("div", { class: "block council" }, h("h4", { text: "Who decided" }), h("table", { class: "mini-table wide" },
+    h("thead", {}, h("tr", {}, ["Adviser", "Share", "Argued for", ...(r ? ["Worth"] : [])].map((t) => h("th", { text: t })))),
+    h("tbody", {}, c.advisers.map((a) => h("tr", { class: a.key === c.lead ? "lead" : "" }, h("td", { text: `${a.label}${a.key === c.lead ? " (lead)" : ""}` }), h("td", { text: pct(a.share) }), h("td", { text: a.styleLabel }),
+      r ? h("td", { text: num(r.values[a.key]) }) : null)))),
+    c.stopped ? h("p", { class: "small muted", text: `The Collaborative Agent stopped ${c.stopped} plan${c.stopped === 1 ? "" : "s"} that risked the Strategos too much.` }) : null)];
+  blocks.push(h("div", { class: "block council" }, h("h4", { text: "Prediction Agent" }), kv([
+    ["Expected", `${f.likelyLabel} (${pct(f.styles[f.likely])})`],
+    r ? ["Really played", `${r.playedLabel} (given ${pct(r.expected)}${r.hit ? ", forecast right" : ""})`] : ["Really played", null],
+    ["From", models.length ? models.map(([name, w]) => `${name} ${pct(w)}`).join(" · ") : f.how.startsWith("real") ? "nothing revealed yet" : "counting its styles: the agent could not be asked"],
+    ["Trust (Evaluation Agent)", pct(f.trust)]])));
+  blocks.push(h("div", { class: "block council" }, h("h4", { text: "Planning Agent" }), c.campaign ? h("p", { class: "small" }, h("b", { text: c.campaign.label }), ` since turn ${c.campaign.since} (${c.campaign.why})`) : h("p", { class: "small muted", text: "No campaign can be carried through from here." }),
+    c.campaign ? h("ol", { class: "steps" }, c.campaign.steps.map((s) => h("li", { class: s.current ? "current" : "", attrs: s.current ? { "aria-current": "step" } : {}, text: s.label }))) : null));
+  if (c.counter?.made) blocks.push(h("p", { class: "small muted", text: `${c.counter.made} counter-plan${c.counter.made === 1 ? "" : "s"} made against the forecast, given ${pct(c.counter.odds)} of the odds${c.counter.played ? "; one was played" : ""}.` }));
+  const t = r?.tuning ?? c.tuning;
+  blocks.push(h("div", { class: "block council" }, h("h4", { text: "Adaptive Agent" }), kv([["Voices kept even", pct(t["exploration_rate"])], ["Evidence kept per turn", pct(t["discount_factor"])], ["Speed of change", `×${num((t["learning_rate"] ?? 0.01) / 0.01)}`]])));
+  return blocks;
+}
+
 function explanationCard(app: App, e: Explanation, title: string): HTMLElement {
   const style = app.boot.styles.find((s) => s.key === e.style)?.label ?? e.styleLabel ?? e.style ?? "–";
   const label = (key: string | undefined | null): string => app.boot.styles.find((s) => s.key === key)?.label ?? key ?? "–";
   const card = h("section", { class: "card flat reasoning" }, h("h3", { class: "cap-title", text: title }));
   card.append(kv([
     ["Style", h("b", { text: style })],
-    ["Learner", e.learner ? `${e.learner.mode}${e.learner.used ? ` · chose ${label(e.learnerChose)}${e.learner.probability !== undefined ? ` (${pct(e.learner.probability)})` : ""}` : " · not used"}` : "–"],
+    ["Learner", e.learner ? `${e.learner.mode}${e.learner.used ? ` · chose ${label(e.learnerChose)}${e.learner.probability !== undefined ? ` (${pct(e.learner.probability)})` : ""}${e.learner.say === false ? " · for information only" : ""}` : " · not used"}` : "–"],
     ["Position", (e.tags ?? []).join(", ") || "–"],
     ["Thinking time", e.ms !== undefined ? `${Math.round(e.ms)} ms` : "–"],
   ]));
-  if (e.tactics?.length) card.append(h("div", { class: "block" }, h("h4", { text: "Tactics consulted (governed knowledge)" }), h("ul", { class: "plain" }, e.tactics.slice(0, 3).map((t) => h("li", { text: t.note })))));
+  if (e.council) card.append(...councilBlock(e.council));
+  if (e.tactics?.length) card.append(h("div", { class: "block" }, h("h4", { text: "Tactics that fit the position" }), h("ul", { class: "plain" }, e.tactics.slice(0, 3).map((t) => h("li", { text: t.note })))));
   if (e.opponent) {
     const o = e.opponent;
     card.append(h("div", { class: "block" }, h("h4", { text: `Reading the opponent (${o.key}${o.ruleSet ? ` · rule set ${o.ruleSet}` : ""})` }), kv([
@@ -294,7 +336,7 @@ function slaiPanel(app: App, body: HTMLElement): void {
   const card = h("section", { class: "card flat" }, h("h3", { class: "cap-title", text: "Learning" }));
   const mode = (app.prefs.learning ?? "off") as Learning;
   card.append(h("div", { class: "seg", attrs: { role: "group", "aria-label": "Learning mode" } }, (["off", "evaluate", "train"] as Learning[]).map((k) => h("button", {
-    type: "button", text: k === "off" ? "Off" : k === "evaluate" ? "Evaluate" : "Train", attrs: { "aria-pressed": String(mode === k), title: k === "off" ? "Play without recording" : k === "evaluate" ? "Record and score, never change the policy" : "Learn from every finished game" },
+    type: "button", text: k === "off" ? "Off" : k === "evaluate" ? "Evaluate" : "Train", attrs: { "aria-pressed": String(mode === k), title: k === "off" ? "Play without recording anything: SLAI does not remember how its opponents play either" : k === "evaluate" ? "The policy is asked and scored, never changed" : "The policy learns from every finished game" },
     on: { click: () => { void api.setLearning(k).then(() => app.savePrefs({ learning: k })).catch((e) => app.fail(e)); } } }))));
   if (learning?.available && learning.head && learning.pipeline) {
     const hd = learning.head, pl = learning.pipeline;
@@ -303,15 +345,20 @@ function slaiPanel(app: App, body: HTMLElement): void {
       ["Training step", String(hd.trainingStep)], ["Games finished", String(pl.episodesFinished)], ["Decisions recorded", String(pl.decisionsRecorded)],
       ["Optimiser steps", String(pl.optimizerSteps)], ["Parameters changed", pl.parametersChanged ? "yes" : "not yet"], ["Checkpoints saved / restored", `${pl.checkpointsSaved} / ${pl.checkpointsRestored}`],
       ["Last update", hd.lastUpdate.updated ? `applied · mean return ${num(hd.lastUpdate.mean_return)}` : hd.lastUpdate.skip_reason ?? "none yet"]]));
-    card.append(h("button", { class: "btn small", type: "button", text: "Save now", on: { click: () => void api.flushLearning().then(() => { toast("Learning state saved.", { kind: "ok" }); void app.refreshSlai(); }).catch((e) => app.fail(e)) } }));
+    if (learning.saveProblem) card.append(h("p", { class: "notice warn small", attrs: { role: "status" }, text: learning.saveProblem }));
+    card.append(h("button", { class: "btn small", type: "button", text: "Save now", on: { click: () => void api.flushLearning().then((r) => { const saved = r.flushed.checkpoint; if (saved === "ok") toast("Learning state saved.", { kind: "ok" }); else if (!saved) toast("There is nothing to save: the policy only changes in Train.", { kind: "info" }); else toast("The learning state could not be saved. The SLAI panel says why.", { kind: "error" }); void app.refreshSlai(); }).catch((e) => app.fail(e)) } }));
   } else card.append(h("p", { class: "small muted", text: learning?.error ? `Learning is unavailable: ${learning.error}` : mode === "off" ? "Learning is off: games are not recorded." : "Learning is not active." }));
+  if (mode !== "off") card.append(h("p", { class: "small muted", text: s?.promotion?.promoted && learning?.head?.parameterHash && s.promotion.parameterHash.startsWith(learning.head.parameterHash)
+    ? `This policy was tested (score ${pct(s.promotion.score)} against the same player without it) and has a larger share in the choice of a plan.`
+    : "This policy is one of the council's advisers, with a small share that grows or shrinks with its results. A policy that \"training promote\" has shown to help starts with a larger one." }));
   body.append(card);
 
   const agents = s?.agents;
   if (agents) body.append(h("section", { class: "card flat" }, h("h3", { class: "cap-title", text: `SLAI agents (${agents.ready} of ${agents.total} ready)` }),
     h("ul", { class: "agents" }, Object.entries(agents.agents).map(([name, a]: [string, AgentStatus]) => h("li", { class: a.state === "ready" ? "real" : "lite" },
       h("b", { text: a.label || name }), h("span", { text: a.state }), a.error ? h("small", { class: "muted", text: a.error }) : h("small", { class: "muted", text: `${a.calls} calls · ${a.failures} failed · ${a.timeouts} timed out` })))),
-    h("p", { class: "small muted", text: `Planning masked ${agents.planning.stylesMasked} styles · Risk opinions ${agents.risk.verdicts}, vetoes ${agents.risk.vetoes}` })));
+    h("p", { class: "small muted", text: Object.keys(agents.governance?.refused ?? {}).length ? `Governance refuses ${Object.keys(agents.governance?.refused ?? {}).join(" and ")} now; SLAI plays on without them.`
+      : `Governance gate: ${agents.governance?.gate ?? "unknown"}` })));
   if (agents) learningLoops(body, s, agents);
   if (s?.tactics) body.append(h("p", { class: "small muted", text: `Knowledge: ${s.tactics.tactics} tactics in the governed repository${s.tactics.opened ? "" : " (not opened: using the built-in library)"}, ${s.tactics.searches} searches.` }));
 }
@@ -320,18 +367,8 @@ const checkLine = (c: IndependentCheck | undefined): string => !c ? "not run yet
   ? `${(c.verdict ?? "").replace(/_/g, " ")} · ${c.cases} cases from ${c.games} games${c.errorRatio != null ? ` · error ratio ${num(c.errorRatio, 3)}` : ""}${c.violations ? ` · ${c.violations} bound violations` : ""}`
   : `not checked (${c.reason ?? "unavailable"})`;
 
-/** Predicting, adapting, control and independent evaluation of the SLAI player, each with the evidence it has so far (and what it does not show). */
+/** Control and independent evaluation of the SLAI player, each with the evidence it has so far (and what it does not show). */
 function learningLoops(body: HTMLElement, s: SlaiStatus | null | undefined, agents: BridgeStatus): void {
-  const p = agents.prediction;
-  if (p) {
-    const skill = p.skill === null ? "no reconciled forecasts yet" : p.skill > 0.02 ? `better than "nothing changes" by ${pct(p.skill)}` : p.skill < -0.02 ? `worse than "nothing changes" by ${pct(-p.skill)}` : `no better than "nothing changes"`;
-    body.append(h("section", { class: "card flat" }, h("h3", { class: "cap-title", text: "Predicting (advisory, never steers a move)" }), kv([
-      ["Points margin, 2 turns ahead", `${p.cases} answered forecasts from ${p.games} games · ${skill}`],
-      ["Mean error · baseline", `${num(p.mae, 3)} · ${num(p.baselineMae, 3)}`],
-      ["Agent answers", `${p.issued} issued · ${p.limited} limited · ${p.abstained} abstained · ${p.baselineOnly} baseline only`],
-      ["Models chosen", Object.entries(p.models).map(([k, v]) => `${k} ${v}`).join(", ") || "–"],
-      ["Independent check", checkLine(agents.checks?.["forecast"])]])));
-  }
   const live = Object.values(s?.control ?? {});
   const control = agents.checks?.["control"];
   if (live.length || control) {
@@ -343,7 +380,7 @@ function learningLoops(body: HTMLElement, s: SlaiStatus | null | undefined, agen
   }
   const d = Object.entries(s?.deployment ?? {});
   if (d.length) body.append(h("section", { class: "card flat" }, h("h3", { class: "cap-title", text: "Deployment (army and formation)" }),
-    kv(d.map(([seat, v]): [string, string] => [`Seat ${Number(seat) + 1}`, `${v.scouts} Scouts${v.cavalry ? ` · ${v.cavalry} Cavalry` : ""} · ${v.formation.replace(/_/g, " ")} · prior ${num(v.prior)} · score ${num(v.score)} · ${v.gamesRecorded} games recorded against this opponent`]))));
+    kv(d.map(([seat, v]): [string, string] => [`Seat ${Number(seat) + 1}`, `${v.scouts} Scouts${v.cavalry ? ` · ${v.cavalry} Cavalry` : ""} · ${v.formation.replace(/_/g, " ")} · ${v.basis ?? "estimated"} ${num(v.prior)} · score ${num(v.score)} · ${v.gamesRecorded} games recorded against this opponent`]))));
 }
 
 function scoreboardPanel(app: App, body: HTMLElement): void {
@@ -408,7 +445,7 @@ function settingsPanel(app: App, body: HTMLElement): void {
   const think = h("div", { class: "seg", attrs: { role: "group", "aria-label": "SLAI thinking time" } }, ["quick", "normal", "deep"].map((k) => h("button", { type: "button", text: k, attrs: { "aria-pressed": String(p.think === k) }, on: { click: () => void app.savePrefs({ think: k }) } })));
   body.append(
     ...displaySettings(app),
-    labelled("SLAI thinking time", think, { hint: "How long it may search before it must answer. Deeper means stronger and slower." }),
+    labelled("SLAI thinking time", think, { hint: "How long it may search before it must answer. It rarely needs more than half a second; a slow computer or a large board needs the time." }),
     toggle("Show SLAI's reasoning after each turn", "show_reasoning"),
     h("div", { class: "block" }, h("h4", { text: "What SLAI has learned about opponents" }),
       h("p", { class: "small muted", text: "It keeps a model of each kind of opponent (a person, each NPC level) for each rule configuration (moves per turn, delays) and refines it every turn." }),

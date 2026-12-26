@@ -27,6 +27,7 @@ from . import rules as R
 from . import startup as ST
 from .bridge import SlaiBridge
 from .brain import BrainConfig, ModelBook, SlaiBrain
+from .checkpoints import short_home
 from .heur import STYLE_LABELS
 from .knowledge import TacticStore, load_library
 from .learner import ChronosLearner
@@ -36,6 +37,7 @@ from .npc import LEVELS, Npc, public_levels
 from .seeds import STREAM, decision_seed
 from .preferences import DEFAULTS, PREF_SCHEMA, THINK_MS
 from .store import Store
+from .tuning import load_deployments, load_evaluation, load_matchups, load_promotion
 
 SLUG, TITLE, DEFAULT_PORT = "chronos", "Chronos", 8772
 HERE = Path(__file__).resolve().parent
@@ -43,8 +45,9 @@ FIELDS = {"port": Field(DEFAULT_PORT, 1024, 65535), "max_request_bytes": Field(1
           "max_auto_turns": Field(60, 1, 400), "max_turns": Field(40, 4, 400), "moves_per_turn": Field(5, 3, 6), "win_points": Field(5, 1, 40), "backups_kept": Field(8, 1, 100),
           "tactical_delays": Field(False, kind=bool), "max_delays": Field(1, 0, 1), "npc_random_armies": Field(False, kind=bool),
           "seed": Field(0, 0, 2**31 - 1)}
-SLAI_FIELDS = {"samples": Field(28, 4, 200), "per_style": Field(5, 1, 20), "lookahead_turns": Field(2, 1, 2), "style_bonus": Field(0.07, 0.0, 1.0, float), "override_margin": Field(0.12, 0.0, 2.0, float),
-               "learning_min_episodes": Field(4, 1, 100), "learning_max_episodes": Field(8, 1, 400), "governor": Field(True, kind=bool)}
+SLAI_FIELDS = {"samples": Field(28, 4, 200), "per_style": Field(5, 1, 20), "lookahead_turns": Field(1, 1, 2), "balance": Field(1.0, -1.0, 1.0, float), "evaluation": Field("learned", kind=str),
+               "deployment": Field("strongest", kind=str), "promotion_required": Field(True, kind=bool), "style_bonus": Field(0.07, 0.0, 1.0, float), "override_margin": Field(0.12, 0.0, 2.0, float),
+               "learning_min_episodes": Field(4, 1, 100), "learning_max_episodes": Field(8, 1, 400), "governor": Field(True, kind=bool), "council": Field(True, kind=bool)}
 MULTIPLAYER_FIELDS = {"port": Field(8790, 1024, 65535), "hostname": Field("", kind=str), "tls_certificate": Field("", kind=str), "tls_key": Field("", kind=str),
                       "allow_public": Field(False, kind=bool), "max_connections": Field(96, 8, 512), "tunnel_program": Field("", kind=str), "tunnel_sha256": Field("", kind=str), "rooms_max": Field(4, 1, 16), "pin_minutes": Field(30, 1, 1440),
                       "join_attempts": Field(8, 3, 60), "room_attempts": Field(40, 5, 1000), "session_hours": Field(12, 1, 72), "idle_hours": Field(12, 1, 168),
@@ -71,6 +74,10 @@ class Settings:
     multiplayer: dict[str, Any] = field(default_factory=dict)
     note: str | None = None
 
+    def checkpoint_home(self) -> Path | None:
+        """Where checkpoints go if the path of the usual folder is too long for Windows."""
+        return short_home(self.data_dir, default_data_dir(SLUG, TITLE))
+
 
 def load_settings(config: str | None = None, data_dir: str | None = None, port: int | None = None) -> Settings:
     path = Path(config) if config else HERE / "configs" / "config.yaml"
@@ -78,6 +85,19 @@ def load_settings(config: str | None = None, data_dir: str | None = None, port: 
     slai_values, _ = load_section(path, "slai", SLAI_FIELDS, label="Chronos SLAI configuration")
     multiplayer, _ = load_section(path, "multiplayer", MULTIPLAYER_FIELDS, label="Chronos multiplayer configuration")
     return Settings(slai=slai_values, multiplayer=multiplayer, data_dir=Path(data_dir) if data_dir else default_data_dir(SLUG, TITLE), config_path=path, note=note, **values)
+
+
+def brain_config(values: dict[str, Any], *, think_ms: int, seed: int = 0) -> BrainConfig:
+    """The SLAI player's settings from the ``slai`` section (a missing value means its default). ``training`` measures with the same function, so it measures this player."""
+    v = {**{k: f.default for k, f in SLAI_FIELDS.items()}, **values}
+    for name, allowed in (("evaluation", ("learned", "hand")), ("deployment", ("strongest", "estimated"))):
+        if v[name] not in allowed:
+            raise StartupError(f"Invalid Chronos SLAI configuration: {name} is {' or '.join(allowed)}.")
+    return BrainConfig(think_ms=think_ms, samples=v["samples"], per_style=v["per_style"], style_bonus=v["style_bonus"], override_margin=v["override_margin"],
+                       balance=None if v["balance"] < 0 else v["balance"], lookahead_turns=v["lookahead_turns"], policy_say=not v["promotion_required"],
+                       weights=load_evaluation()[0] if v["evaluation"] == "learned" else None, deployments=load_deployments()[0] if v["deployment"] == "strongest" else {},
+                       matchups=load_matchups(), council=bool(v["council"]),
+                       governor=bool(v["governor"]) and not seed)             # a fixed seed asks for repeatable play: effort then never depends on timing
 
 
 def rule_error(exc: R.RuleError) -> BadRequest:
@@ -104,16 +124,15 @@ class ChronosApp:
         if root is not None:
             seed = settings.seed or secrets.randbelow(2**31)
             self.learner = ChronosLearner(p["learning"], settings.data_dir / "learning", seed=seed, min_episodes=settings.slai["learning_min_episodes"],
-                                          max_episodes=settings.slai["learning_max_episodes"])
+                                          max_episodes=settings.slai["learning_max_episodes"], short_dir=settings.checkpoint_home())
             self.tactics = TacticStore(settings.data_dir / "knowledge.sqlite3", load_library(HERE / "data" / "tactics.json"))
             try:
                 self.tactics.open()
             except Exception:                                                  # noqa: BLE001 - the brain falls back to reading the library, and says so
                 pass
-            cfg = BrainConfig(think_ms=THINK_MS[p["think"]], samples=settings.slai["samples"], per_style=settings.slai["per_style"], style_bonus=settings.slai["style_bonus"],
-                              override_margin=settings.slai["override_margin"], lookahead_turns=settings.slai.get("lookahead_turns", 2),
-                              governor=bool(settings.slai.get("governor", True)) and not settings.seed)     # a fixed seed asks for repeatable play: effort then never depends on timing
+            cfg = brain_config(settings.slai, think_ms=THINK_MS[p["think"]], seed=settings.seed)
             self.brain = SlaiBrain(self.bridge, self.learner, self.tactics, ModelBook(self.store.load_model, self.store.save_model, self.store.quarantine_model), cfg, seed=seed)
+            self.brain.set_promotion(load_promotion(settings.data_dir / "learning"))
         self.hub = Hub(self, Limits(**{k: v for k, v in settings.multiplayer.items() if k in Limits.__dataclass_fields__}))      # hosts nothing until the person opens a room
         self.matches: OrderedDict[str, Match] = OrderedDict()
         self.npcs: dict[tuple[str, int], Npc] = {}
@@ -207,7 +226,7 @@ class ChronosApp:
         if m.kind(side) == "slai" and self.brain is not None:
             foe = m.seats[1 - side]
             opponent = "player" if foe["kind"] == "player" else f"npc:{foe.get('level', 'veteran')}" if foe["kind"] == "npc" else "slai"
-            army, key = self.brain.select_deployment(m.rules, side, opponent, m.seed)
+            army, key = self.brain.select_deployment(m.rules, side, opponent, m.seed, m.id)
         else:
             pick = random.Random(decision_seed(m.seed, "npc", 0, side, "formation"))
             key = pick.choice(R.FORMATION_NAMES[:-1])
@@ -379,12 +398,10 @@ class ChronosApp:
         with self.lock:
             if m.phase != PLANNING or m.kind(side) != "player":
                 raise Conflict("Advice is for a person's seat while a turn is being planned.")
-            saved, self.brain.learner = self.brain.learner, ChronosLearner("off", None)
             rng_state = self.brain.rng.getstate()
             try:
-                plan, explanation = self.brain.decide_plan(m, side)
+                plan, explanation = self.brain.decide_plan(m, side, advice=True)
             finally:
-                self.brain.learner = saved
                 self.brain.rng.setstate(rng_state)
             return {"plan": R.plan_view(m.rules, plan), "explanation": explanation}
 
@@ -535,10 +552,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.check:
             try:
-                check_dir: Path | None = load_settings(args.config, args.data_dir, args.port).data_dir
+                checked = load_settings(args.config, args.data_dir, args.port)
+                check_dir: Path | None = checked.data_dir
+                check_home = checked.checkpoint_home()
             except (ValueError, OSError):
-                check_dir = None                                                   # an unreadable configuration is its own problem; the other checks still run
-            findings = ST.check_environment(root, client_dir, data_dir=check_dir)
+                check_dir = check_home = None                                                   # an unreadable configuration is its own problem; the other checks still run
+            findings = ST.check_environment(root, client_dir, data_dir=check_dir, short_dir=check_home)
             print(f"{TITLE} {__version__} on this installation:\n{ST.render(findings)}")
             return 1 if ST.blocking(findings) else 0
         if args.build or (args.dev and ST.check_client(HERE, client_dir).status != "ok"):

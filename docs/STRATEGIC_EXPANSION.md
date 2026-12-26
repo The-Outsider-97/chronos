@@ -120,7 +120,7 @@ The existing pipeline is extended, not replaced:
   used only when the entire small material plan space fits its cap, including all
   eligible delay positions.
 - The optional bounded second-turn heuristic continuation is selected through
-  `slai.lookahead_turns` (1 or 2, default 2). It is approximate future play, not
+  `slai.lookahead_turns` (1 or 2; default 2 up to version 3.5, 1 since). It is approximate future play, not
   MCTS, a best-response oracle or an equilibrium guarantee. The client labels it.
 - Training supports all movement limits, delays, predefined/adaptive/custom
   formations and both-SLAI matches. Experiment identities include the new settings.

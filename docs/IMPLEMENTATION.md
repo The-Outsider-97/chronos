@@ -64,7 +64,7 @@ transport (F07/F08), one experiment identity (F03/F14), the ledger and the recei
 * **Full release (F20).** Not a clean-checkout run on the locked toolchain, not the whole SLAI repository (only its learning suite was run), and no continuous integration.
   The audit's environmental failures (checkpoint-path permissions, loopback access) did not occur on this machine, so this run cannot say whether they remain on the machine
   where they occurred. They are environmental, not product defects, and the readiness probe now reports them separately.
-* **PyTorch agents.** The Planning and Evaluation agents were exercised only through test doubles with the same interface.
+* **PyTorch agents.** At the time the Planning and Evaluation agents were exercised only through test doubles with the same interface. Since 3.7 all agents that play are tested for real (`test_council`).
 * **Browser behaviour.** The client was type-checked and its pure logic tested; the timeline and panel were not rendered in a real browser, and WebGL was not run.
 * **Interval coverage.** The Student-t interval over pairs is a standard small-sample interval; its coverage on Chronos games was not measured (a synthetic simulation of the
   planning formula and of the false-classification rate is in `test_stats`, and uses coin-flip games, not Chronos).

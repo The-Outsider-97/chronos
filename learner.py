@@ -4,7 +4,7 @@ SLAI owns the learner (a residual-softmax policy trained by REINFORCE, a transit
 game, and nothing else lives here:
 
 * **what the policy sees**    the feature vector of ``FEATURES`` (the board is public; the opponent's *plan* is not, and is never a feature),
-* **what it may choose**      one of the plan styles of ``heur.STYLES``, restricted by an action mask (the HTN-feasible styles),
+* **what it may choose**      one of the plan styles of ``heur.STYLES`` (an action mask can rule styles out),
 * **its prior**               the search's own value of each style plus the tactics library's bias; the learned part is a bounded *residual* on top, so learning
                               refines the search and can never silently replace it,
 * **what counts as reward**   the game's result (win +1, loss -1, draw 0) plus a small *potential-based* shaping term from the side's own position,
@@ -24,10 +24,11 @@ from typing import Any, Callable
 from pathlib import Path
 
 from ..tools.database import Database, Migration
+from .checkpoints import checkpoint_folder
 from .heur import STYLES
 from .rules import RULES_VERSION, ACTION_SCHEMA, ARMY_SCOUTS, CAVALRY_MAX, CLASSIC_PIECES, CLASSIC_SCOUTS, FORMATION_NAMES, FORMATION_PATTERNS, MATCH_MOVE_LIMITS, MAX_PIECES, SIZES
 
-LEARNING_SCHEMA = "chronos.learning.v5"
+LEARNING_SCHEMA = "chronos.learning.v6"        # v6: the prior is built on the learned evaluation and no style is masked out; a policy trained before that means something else
 MODES = ("off", "evaluate", "train")
 HEAD = "style"
 FEATURES = ("turn", "own_pieces", "foe_pieces", "own_material", "foe_material", "own_points", "foe_points", "own_core_pieces", "foe_core_pieces", "centre", "own_exposure",
@@ -86,6 +87,11 @@ def potential(sit: dict[str, Any]) -> float:
     return clip01(p)
 
 
+def policy_folder() -> str:
+    """The name of the policy's checkpoint folder: weights are never looked for under a schema that means something else."""
+    return f"{HEAD}-{schema_fingerprint()[:12]}"
+
+
 class _Live:
     __slots__ = ("episode_id", "phi", "ids", "decisions", "tick", "seen", "started", "last_pick")
 
@@ -96,7 +102,9 @@ class _Live:
 
 class ChronosLearner:
     def __init__(self, mode: str = "off", state_dir: str | os.PathLike[str] | None = None, hyper: dict[str, float] | None = None, seed: int = 0,
-                 min_episodes: int = 4, max_episodes: int = 8, shaping: float = 0.3, autosave_every: int = 1, log: Callable[[str], None] | None = None) -> None:
+                 min_episodes: int = 4, max_episodes: int = 8, shaping: float = 0.3, autosave_every: int = 1, log: Callable[[str], None] | None = None,
+                 short_dir: Path | None = None) -> None:
+        """``short_dir``: where the checkpoints go if the path of ``state_dir`` is too long for Windows (``checkpoints``)."""
         if mode not in MODES:
             raise ValueError(f"learning mode must be one of {MODES}")
         self.mode, self.shaping = mode, float(shaping)
@@ -110,6 +118,10 @@ class ChronosLearner:
         self.c = {"decisions": 0, "answered": 0, "fallbacks": 0, "rejected": 0, "feedback": 0, "episodes_started": 0, "episodes_finished": 0, "episodes_duplicate": 0,
                   "episodes_unknown": 0, "episodes_aborted": 0, "updates_applied": 0, "updates_skipped": 0, "executed_overrides": 0}
         self.last_error: str | None = None
+        self.short_dir = short_dir
+        self.checkpoint_dir: str | None = None
+        self.save_problem: str | None = None                       # why the latest policy is not on disk
+        self._saves = (0, 0)                                       # (saved, failed) when that was last looked at
         self.initial_hash = ""
         self._receipts: Database | None = None
         self.hyper = {**DEFAULT_HYPER, **(hyper or {})}
@@ -129,7 +141,12 @@ class ChronosLearner:
             return
         self._dispatch = dispatch
         fp = schema_fingerprint()
-        ckpt = os.path.join(self.state_dir, f"{HEAD}-{fp[:12]}") if self.state_dir else None
+        self.checkpoint_dir, self.save_problem, self._saves = None, None, (0, 0)
+        if self.state_dir:
+            Path(self.state_dir).mkdir(parents=True, exist_ok=True)                                      # only a folder that exists has a real path to measure
+            folder, self.save_problem = checkpoint_folder(Path(self.state_dir), policy_folder(), self.short_dir)
+            self.checkpoint_dir = None if self.save_problem else str(folder)             # a save that must fail is not tried after every game
+        ckpt = self.checkpoint_dir
         res = dispatch(self.services, {"op": "configure", "name": f"chronos.{HEAD}", "feature_dim": len(FEATURES), "action_dim": len(STYLES), "hyper": self.hyper,
                                        "seed": self.seed, "learner_mode": mode, "learning_enabled": mode == "train", "min_episodes_per_update": self.min_episodes,
                                        "max_episodes_per_update": self.max_episodes, "checkpoint_dir": ckpt, "autosave_every_updates": self.autosave_every if ckpt else 0,
@@ -369,7 +386,7 @@ class ChronosLearner:
             return lv
 
     def choose(self, lv: _Live, turn: int, x: list[float], legal: set[str], prior: dict[str, float]) -> tuple[str, dict[str, Any]] | None:
-        """One style from the learner. ``prior`` is every style's logit (finite), ``legal`` the styles the HTN allows. ``None`` means: use the prior."""
+        """One style from the learner. ``prior`` is every style's logit (finite), ``legal`` the styles it may pick. ``None`` means: use the prior."""
         did = f"{lv.episode_id}:{turn}:{HEAD}"
         self.c["decisions"] += 1
         with self.lock:
@@ -394,6 +411,18 @@ class ChronosLearner:
             res = self._call({"op": "executed", "name": f"chronos.{HEAD}", "episode_id": lv.episode_id, "decision_id": info["id"], "action": STYLES.index(style)})
             if res.get("status") == "ok":
                 self.c["executed_overrides"] += 1
+
+    def replaced(self, key: tuple[str, int], turn: int, style: str) -> None:
+        """The answer for ``turn`` came too late and another plan, in ``style``, was played for this seat: the policy is not credited with it."""
+        with self.lock:
+            lv = self.live.get(key)
+            if lv is not None and lv.tick == turn and lv.last_pick is not None and self.active():
+                self.executed(lv, lv.last_pick[1], style)
+
+    def parameter_hash(self) -> str:
+        """The identity of the policy that answers now (empty when none does)."""
+        service = self.services.get(f"chronos.{HEAD}")
+        return str(service.policy.parameter_hash) if self.active() and service is not None else ""
 
     # ------------------------------------------------------------------------------------------------------------------ the end of a game
     def finish(self, key: tuple[str, int], winner: int | None, truncated: bool = False) -> dict[str, Any]:
@@ -469,14 +498,14 @@ class ChronosLearner:
             res = self._call({"op": "flush", "name": f"chronos.{HEAD}"})
             if (res.get("update") or {}).get("updated"):
                 self.c["updates_applied"] += 1                                        # an optimizer step taken at flush is a step like any other
-            checkpoint = self._call({"op": "checkpoint", "name": f"chronos.{HEAD}", "reason": "flush"}) if self.state_dir else {"status": "disabled"}
+            checkpoint = self._call({"op": "checkpoint", "name": f"chronos.{HEAD}", "reason": "flush"}) if self.checkpoint_dir else {"status": "disabled"}
             if checkpoint.get("status") not in ("ok", "disabled"):
                 self.last_error = f"checkpoint failed: {checkpoint.get('code')}: {checkpoint.get('message')}"
             return {"updated": (res.get("update") or {}).get("updated"), "checkpoint": checkpoint.get("status")}
 
     def restore(self, version: str, *, checkpoint: bool = False) -> dict[str, Any]:
         """Explicit, integrity-checked selection/rollback using SLAI's checkpoint manager."""
-        if not self.active() or self.state_dir is None:
+        if not self.active() or self.checkpoint_dir is None:
             return {"status": "error", "message": "a durable active learner is required"}
         with self.lock:
             if self.live:
@@ -491,11 +520,21 @@ class ChronosLearner:
             return restored
 
     # ------------------------------------------------------------------------------------------------------------------ reporting
+    def _look_at_saves(self, s: dict[str, Any]) -> None:
+        """SLAI's service logs a failed save and goes on, so the learner says it: ``save_problem`` stands until a save succeeds."""
+        saved, failed = s["counters"].get("checkpoints_saved", 0), s["counters"].get("checkpoint_failures", 0)
+        if failed > self._saves[1]:
+            self.save_problem = f"What was learned could not be saved: {(s.get('last_error') or {}).get('message') or 'unknown reason'}"
+        elif saved > self._saves[0]:
+            self.save_problem = None
+        self._saves = (saved, failed)
+
     def status(self) -> dict[str, Any]:
         if not self.active():
             return {"mode": self.mode, "available": False, "error": self.error}
         with self.lock:
             s = self.services[f"chronos.{HEAD}"].status()
+            self._look_at_saves(s)
             p = s["policy"]
             lu = s.get("last_update") or {}
             head = {"policyId": p["policy_id"], "trainingStep": p["training_step"], "consumedEpisodes": p["consumed_episodes"], "consumedTransitions": p["consumed_transitions"],
@@ -504,7 +543,7 @@ class ChronosLearner:
                     "lastUpdate": {k: lu.get(k) for k in ("updated", "skip_reason", "grad_norm", "param_delta_norm", "credited_transitions", "mean_return")},
                     "counters": s["counters"], "lastError": s["last_error"]}
             c = self.c
-            return {"mode": self.mode, "available": True, "schema": LEARNING_SCHEMA, "fingerprint": schema_fingerprint(), "stateDir": self.state_dir, "live": len(self.live), "ledger": len(self.ledger), "head": head,
+            return {"mode": self.mode, "available": True, "schema": LEARNING_SCHEMA, "fingerprint": schema_fingerprint(), "stateDir": self.state_dir, "checkpointDir": self.checkpoint_dir, "saveProblem": self.save_problem, "live": len(self.live), "ledger": len(self.ledger), "head": head,
                     "counters": dict(c), "lastError": self.last_error,
                     # what each stage of the pipeline actually did, as separate facts (an acknowledgment is not an optimiser step)
                     "pipeline": {"decisionsRecorded": c["answered"], "rewardEventsRecorded": c["feedback"], "episodesFinished": c["episodes_finished"],

@@ -36,17 +36,8 @@ class FakeObservability:
         return {"status": "ok"}
 
 
-class FakeEvaluation:
-    def __init__(self) -> None:
-        self.states = []
-
-    def predict(self, state):
-        self.states.append(state)
-        return {"status": "ok", "confidence": 0.5, "prediction": {"health_forecast": {"status": "stable"}}}
-
-
 def decision(turn: int, degraded: bool = False) -> dict:
-    return {"turn": turn, "ms": 1.0, "degraded": degraded, "stages": {"planning": "fallback" if degraded else "real"}}
+    return {"turn": turn, "ms": 1.0, "degraded": degraded, "stages": {"knowledge": "fallback" if degraded else "real"}}
 
 
 class TelemetryAndHealth(unittest.TestCase):
@@ -81,17 +72,6 @@ class TelemetryAndHealth(unittest.TestCase):
             bridge.record(decision(i, degraded=i < 5))
         self.assertAlmostEqual(bridge.fallback_rate(), 0.5)
         bridge.close()
-
-    def test_forecast_is_sent_with_the_real_rate_even_while_telemetry_cannot_flush(self):
-        bridge = SlaiBridge(enabled=("evaluation",))
-        evaluation = FakeEvaluation()
-        bridge.inject("evaluation", evaluation)
-        for i in range(HEALTH_WINDOW):
-            bridge.record(decision(i, degraded=True))
-        bridge.executor.shutdown(wait=True)
-        self.assertTrue(evaluation.states)
-        metrics = evaluation.states[-1]["agent_performance_metrics"]
-        self.assertEqual((metrics["fallback_rate"], metrics["decisions"]), (1.0, HEALTH_WINDOW))
 
     def test_a_busy_agent_keeps_the_batch_without_unbounded_growth(self):
         bridge = SlaiBridge(enabled=("observability",))

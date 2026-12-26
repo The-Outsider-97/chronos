@@ -48,10 +48,20 @@ export interface OpponentView {
   /** Adaptation (absent from models saved before it): changes of habit detected, how the forecast is calibrated, and which armies the opponent starts with. */
   shifts?: number; calibration?: { beta: number; brierRaw: number; brier: number }; armyCounts?: Record<string, number>;
 }
+/** One adviser of SLAI's council: how much it counted, the style it argued for and how much of its advice was the plan that was drawn. */
+export interface Adviser { key: string; label: string; share: number; style: string; styleLabel: string; backed: number; expected: number; record: [number, number] }
+/** How the SLAI agents came to a plan together (since 3.7), and once the turn was played: how good everybody's advice was. */
+export interface CouncilView {
+  lead: string | null; advisers: Adviser[]; stopped: number; tuning: Record<string, number>; counter?: { made: number; played: boolean; odds: number };
+  forecast: { styles: Record<string, number>; likely: string; likelyLabel: string; models: Record<string, number>; trust: number; aim: number; how: string };
+  campaign: { key: string; label: string; step: string; stepLabel: string; since: number; why: string; steps: Array<{ label: string; current: boolean }>; backed: boolean } | null;
+  givenUp: { label: string; why: string | null } | null;
+  review?: { played: string; playedLabel: string; expected: number; hit: boolean; values: Record<string, number>; council: number; best: string; adaptive: string; tuning: Record<string, number> };
+}
 /** What the SLAI player thought about one of its turns (stored only once the turn has been played). */
 export interface Explanation {
   kind?: string; turn: number; side: number; style?: string; styleLabel?: string; learnerChose?: string | null;
-  learner?: { mode: string; used: boolean; probability?: number; greedy?: boolean; policy?: string };
+  learner?: { mode: string; used: boolean; /** Whether the choice counted (records before 3.6 do not say). */ say?: boolean; probability?: number; greedy?: boolean; policy?: string };
   ms?: number; stages?: Record<string, string>; tags?: string[]; tactics?: Tactic[]; masked?: string[]; priors?: Record<string, number>;
   styleValues?: Record<string, number>; opponent?: OpponentView;
   search?: {
@@ -62,7 +72,7 @@ export interface Explanation {
     effort?: { samples: number; perStyle: number; governor: { load: number; target: number; scale: number; before: number; cut: boolean } | null };
   };
   plan?: { value: number; worstQuarter: number; strategosRisk: number; winChance: number; loseChance: number; moves: number; slots?: number; delays?: number; worstColumn?: number | null; sampledColumns?: number };
-  risk?: string; alternatives?: StyleValue[];
+  risk?: string; alternatives?: StyleValue[]; council?: CouncilView;
 }
 /** What the server keeps about each computer decision once its turn has been played: ``slai`` carries the reasoning, ``npc`` the level, ``learning`` what the
  *  finished game did to the policy (``side`` is -1 for it). */
@@ -98,28 +108,27 @@ export interface IndependentCheck {
   status: "checked" | "not checked"; reason?: string; profile?: string; verdict?: string; cases?: number; games?: number; errorRatio?: number | null; violations?: number;
   gates?: Array<{ gate: string; value: number | null; limit: number | null; passed: boolean | null }>;
 }
-export interface PredictionSummary {
-  cases: number; games: number; mae: number | null; baselineMae: number | null; skill: number | null; issued: number; limited: number; abstained: number; baselineOnly: number;
-  models: Record<string, number>; health: Record<string, unknown> | null;
-}
 export interface BridgeStatus {
-  ready: number; total: number; agents: Record<string, AgentStatus>; planning: { decompositions: number; stylesMasked: number }; risk: { verdicts: number; vetoes: number };
-  telemetry: { batchesSent: number; pending: number }; forecast: Record<string, unknown>;
-  prediction?: PredictionSummary; checks?: Record<string, IndependentCheck>;
+  ready: number; total: number; agents: Record<string, AgentStatus>;
+  governance?: { gate: string; authorised: number; blocked: number; refused: Record<string, string> };
+  telemetry: { batchesSent: number; pending: number };
+  checks?: Record<string, IndependentCheck>;
 }
 export interface LearningStatus {
-  mode: Learning; available: boolean; error?: string | null; schema?: string; stateDir?: string; live?: number; ledger?: number;
+  mode: Learning; available: boolean; error?: string | null; schema?: string; stateDir?: string; checkpointDir?: string | null; saveProblem?: string | null; live?: number; ledger?: number;
   head?: { policyId: string; trainingStep: number; consumedEpisodes: number; consumedTransitions: number; parameterHash: string; parametersChangedThisRun: boolean; restore: string;
            lastUpdate: { updated: boolean | null; skip_reason: string | null; grad_norm: number | null; mean_return: number | null } };
   pipeline?: { decisionsRecorded: number; rewardEventsRecorded: number; episodesFinished: number; optimizerSteps: number; parametersChanged: boolean; checkpointsSaved: number; checkpointsRestored: number };
 }
 export interface SlaiStatus {
-  available: boolean; stats?: Stats; config?: { thinkMs: number; samples: number; perStyle: number; styleBonus: number }; last?: Explanation;
+  available: boolean; stats?: Stats; config?: { thinkMs: number; samples: number; perStyle: number; styleBonus: number; balance?: number | null; lookaheadTurns?: number; evaluation?: string }; last?: Explanation;
   tactics?: { opened: boolean; tactics: number; searches: number; errors: number; lastError: string | null };
   learning?: LearningStatus; agents?: BridgeStatus;
+  /** The test that gave one exact policy a say, if there was one. */
+  promotion?: { promoted: boolean; parameterHash: string; score: number } | null;
   /** Per game and seat: the budget governor's state. ``deployment``: what the SLAI player last chose to start with, by seat. */
   control?: Record<string, { scale: number; target: number; load: number; decisions: number; cuts: number; saturated: number }>;
-  deployment?: Record<string, { scouts: number; cavalry?: number; formation: string; arms: number; gamesRecorded: number; prior: number; score: number }>;
+  deployment?: Record<string, { basis?: string; scouts: number; cavalry?: number; formation: string; arms: number; gamesRecorded: number; prior: number; score: number }>;
 }
 export interface NpcLevel { key: string; label: string; blurb?: string }
 export interface Bootstrap {

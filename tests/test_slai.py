@@ -1,6 +1,5 @@
 """The SLAI player: heuristics and plans, the search, the opponent model, the guarded agents, the learner, the governed tactics, and a whole game through the
-brain. Everything that loads from SLAI is the real thing except the Planning and Collaborative agents, which need packages (torch) this machine may lack: those are
-faked by ``support.FakePlanner`` / ``FakeRisk`` and said to be."""
+brain. Everything that loads from SLAI is the real thing; ``test_governance`` starts the real agents."""
 from __future__ import annotations
 
 import json
@@ -11,7 +10,7 @@ import unittest
 from pathlib import Path
 
 from applications.chronos import rules as R
-from applications.chronos.bridge import HTN, RISK_FLOOR, SlaiBridge, StageBusy, StageTimeout, StageUnavailable, facts_of
+from applications.chronos.bridge import SlaiBridge, StageBusy, StageTimeout, StageUnavailable
 from applications.chronos.heur import Ctx, STYLES, build_plan, classify_plan, evaluate, random_plan, situation, situation_tags
 from applications.chronos.knowledge import KnowledgeStoreError, TacticStore, load_library
 from applications.chronos.learner import ChronosLearner, FEATURES, feature_vector, schema_fingerprint
@@ -20,7 +19,7 @@ from applications.chronos.npc import Npc
 from applications.chronos.opponent import OpponentModel
 from applications.chronos.rules import Rules, State
 from applications.chronos.search import run_search, simulate, solve_mix
-from applications.chronos.tests.support import FakePlanner, FakeRisk, LIBRARY, ROOT, make_brain
+from applications.chronos.tests.support import LIBRARY, ROOT, make_brain
 
 
 def T(r: int, c: int) -> int:
@@ -178,60 +177,28 @@ class Opponents(unittest.TestCase):
 
 
 class Agents(unittest.TestCase):
-    def test_planning_masks_styles_whose_facts_do_not_hold(self) -> None:
-        bridge = SlaiBridge(enabled=("planning",))
-        bridge.inject("planning", FakePlanner())
-        st = State.initial(Rules())
-        sit = situation(st, 0)
-        feasible, how = bridge.feasible_styles(facts_of(sit, {"foe_in_reach": False, "foe_strategos_near": False}), 2.0)
-        self.assertEqual(how, "real")
-        self.assertIsNone(feasible["hunt"])
-        self.assertIsNone(feasible["contest"])
-        self.assertIsNone(feasible["core_hold"])
-        self.assertEqual(feasible["core_rush"], ["advance", "occupy"])
-        self.assertEqual(set(feasible), set(HTN))
-        self.assertEqual(bridge.decompositions, 1)
-
-    def test_planning_falls_back_and_says_so(self) -> None:
-        bridge = SlaiBridge(enabled=())
-        feasible, how = bridge.feasible_styles({"foe_strategos_alive": True, "foe_strategos_near": True}, 1.0)
-        self.assertTrue(how.startswith("lite"))
-        self.assertIsNotNone(feasible["hunt"])
-
-    def test_the_risk_opinion_is_bounded_by_the_floor(self) -> None:
-        bridge = SlaiBridge(enabled=("collaborative",))
-        agent = FakeRisk("halt_and_escalate")
-        bridge.inject("collaborative", agent)
-        self.assertEqual(bridge.risk_opinion(RISK_FLOOR - 0.1, {}, 1.0)[0], "proceed")          # below the floor the agent is not even asked
-        self.assertEqual(agent.calls, [])
-        verdict, how = bridge.risk_opinion(0.9, {"turn": 3}, 1.0)
-        self.assertEqual(verdict, "veto")
-        self.assertTrue(how.startswith("real"))
-        agent.action = "proceed"
-        self.assertEqual(bridge.risk_opinion(0.9, {}, 1.0)[0], "proceed")
-
     def test_the_breaker_opens_after_repeated_failures_and_calls_are_time_boxed(self) -> None:
-        bridge = SlaiBridge(enabled=("planning",))
-        bridge.inject("planning", object())
+        bridge = SlaiBridge(enabled=("observability",))
+        bridge.inject("observability", object())
         for _ in range(3):
             with self.assertRaises(ZeroDivisionError):
-                bridge.call("planning", lambda a: 1 / 0, 1.0)
+                bridge.call("observability", lambda a: 1 / 0, 1.0)
         with self.assertRaises(StageUnavailable):
-            bridge.call("planning", lambda a: 1, 1.0)
-        self.assertTrue(bridge.stages["planning"].view()["breakerOpen"])
-        slow = SlaiBridge(enabled=("planning",))
-        slow.inject("planning", object())
+            bridge.call("observability", lambda a: 1, 1.0)
+        self.assertTrue(bridge.stages["observability"].view()["breakerOpen"])
+        slow = SlaiBridge(enabled=("observability",))
+        slow.inject("observability", object())
         with self.assertRaises(StageTimeout):
-            slow.call("planning", lambda a: time.sleep(0.4), 0.05)
+            slow.call("observability", lambda a: time.sleep(0.4), 0.05)
         with self.assertRaises(StageBusy):
-            slow.call("planning", lambda a: 1, 0.05)                                           # the abandoned call is still running
+            slow.call("observability", lambda a: 1, 0.05)                                           # the abandoned call is still running
         time.sleep(0.5)
-        self.assertEqual(slow.call("planning", lambda a: 7, 1.0), 7)
+        self.assertEqual(slow.call("observability", lambda a: 7, 1.0), 7)
 
     def test_a_missing_agent_is_reported_not_hidden(self) -> None:
-        bridge = SlaiBridge(enabled=("planning",))
-        bridge.stages["planning"].state, bridge.stages["planning"].error = "unavailable", "ModuleNotFoundError: No module named 'torch'"
-        st = bridge.status()["agents"]["planning"]
+        bridge = SlaiBridge(enabled=("observability",))
+        bridge.stages["observability"].state, bridge.stages["observability"].error = "unavailable", "ModuleNotFoundError: No module named 'torch'"
+        st = bridge.status()["agents"]["observability"]
         self.assertEqual((st["state"], st["ladder"]["initialized"]), ("unavailable", False))
         self.assertIn("torch", st["error"])
 
@@ -346,16 +313,13 @@ class WholeGame(unittest.TestCase):
 
     def test_games_run_through_every_stage_and_learn(self) -> None:
         with tempfile.TemporaryDirectory() as d:
-            bridge = SlaiBridge(enabled=("planning", "collaborative"))
-            bridge.inject("planning", FakePlanner())
-            bridge.inject("collaborative", FakeRisk())
-            brain, store = make_brain(Path(d), learning="train", bridge=bridge)
+            brain, store = make_brain(Path(d), learning="train")
             results = [self.play(brain, g % 2, "veteran", g) for g in range(6)]
             self.assertTrue(all(m.over for m in results))
             st = brain.status()
             stages = st["last"]["stages"]
             self.assertTrue(stages["knowledge"].startswith("real"), stages)
-            self.assertEqual(stages["planning"], "real")
+            self.assertEqual(set(stages), {"knowledge", "control", "search", "learner", "prediction", "evaluation", "planning", "collaborative", "risk"})
             self.assertTrue(stages["search"].startswith("real"))
             self.assertTrue(stages["learner"].startswith("real"), stages)
             pipe = st["learning"]["pipeline"]

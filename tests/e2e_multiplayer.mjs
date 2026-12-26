@@ -171,6 +171,15 @@ try {
   }
   assert.ok(matches(hostSeen).every((m) => m.board.pieces.every((p) => p.tile === -1)));
   await shot(host, '07-blind-host');
+  // on a phone the button that sends the plan is always on the screen, wherever the page is scrolled to; a computer has it in the plan card only
+  for (const at of ['0', 'document.body.scrollHeight']) {
+    await bo.evaluate(`window.scrollTo(0, ${at})`);
+    const button = await bo.getByRole('button', { name: 'Lock in plan', exact: true }).boundingBox();
+    const height = await bo.evaluate(() => window.innerHeight);
+    assert.ok(button.y >= height - 90 && button.y + button.height <= height, `Lock in plan is at the bottom of the screen (${JSON.stringify(button)} of ${height})`);
+  }
+  await bo.evaluate(() => window.scrollTo(0, 0));
+  assert.equal(await ada.locator('.dock').isVisible(), false);
   await tile(ada, 4).click({ force: true });
   assert.ok(await ada.locator('.board-wrap .cell.reach').count() > 0);
   await ada.locator('.board-wrap .cell.reach').first().click();
@@ -198,7 +207,9 @@ try {
   await touch('touchEnd');
   assert.equal(await bo.locator('.board-wrap .cell.dest').count(), 1, 'dragging with a finger plans the move');
   await shot(bo, '08-plan-phone');
-  await lockIn(bo);
+  const scrolled = await bo.evaluate(() => window.scrollY);
+  await bo.getByRole('button', { name: 'Lock in plan', exact: true }).tap();
+  assert.equal(await bo.evaluate(() => window.scrollY), scrolled, 'no scrolling to lock in a plan');
   await planning(ada, 2); await planning(bo, 2);
   step('blind first turn: nothing hidden was sent, the turn resolved after both plans, and both devices moved on');
   assert.equal(await bo.locator('.board-wrap .piece.p0:not(.gone)').count(), 9);
